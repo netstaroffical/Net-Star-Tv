@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,14 +51,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.model.EpisodeItem
 import com.example.data.model.MediaItem
-import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamSource
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.tvFocusable
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StarlightCyan
@@ -68,14 +69,24 @@ fun DetailScreen(
     item: MediaItem,
     isSaved: Boolean,
     resumePositionMs: Long,
+    resolvedAddonStreams: List<StreamSource>,
+    isResolvingStreams: Boolean,
+    onLoadAddonStreams: (MediaItem) -> Unit,
     onBack: () -> Unit,
     onToggleWatchlist: () -> Unit,
     onPlayRequest: (PlayerLaunchRequest) -> Unit,
+    onPlayMagnetOrUrl: (url: String, title: String) -> Unit,
     onDownloadSource: (title: String, subtitle: String, source: StreamSource) -> Unit
 ) {
-    val primarySource = item.sources.firstOrNull() ?: item.episodes.firstOrNull()?.sources?.firstOrNull()
-    val downloadableSource = item.sources.firstOrNull { it.isDownloadable }
-        ?: item.episodes.firstOrNull()?.sources?.firstOrNull { it.isDownloadable }
+    LaunchedEffect(item.id) {
+        if (!item.stremioId.isNullOrBlank()) {
+            onLoadAddonStreams(item)
+        }
+    }
+
+    val allSources = (item.sources + resolvedAddonStreams).distinctBy { it.url }
+    val primarySource = allSources.firstOrNull()
+    val downloadableSource = allSources.firstOrNull { it.isDownloadable }
 
     LazyColumn(
         modifier = Modifier
@@ -160,17 +171,19 @@ fun DetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FormatBadge(text = item.qualityBadge)
+                    FormatBadge(text = item.catalogName)
                     FormatBadge(text = item.providerName, contentColor = StellarViolet)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = AmberGold,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(item.rating, style = MaterialTheme.typography.labelMedium, color = AmberGold)
+                    if (item.rating.isNotBlank() && item.rating != "EXT") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = AmberGold,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(item.rating, style = MaterialTheme.typography.labelMedium, color = AmberGold)
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -219,19 +232,23 @@ fun DetailScreen(
                     Button(
                         onClick = {
                             if (primarySource != null) {
-                                onPlayRequest(
-                                    PlayerLaunchRequest(
-                                        mediaId = item.id,
-                                        title = item.title,
-                                        subtitle = primarySource.label,
-                                        streamUrl = primarySource.url,
-                                        format = primarySource.format,
-                                        startPositionMs = resumePositionMs,
-                                        artworkRes = item.backdropRes ?: item.posterRes,
-                                        artworkUrl = item.backdropUrl ?: item.posterUrl,
-                                        mediaType = item.type
+                                if (primarySource.url.startsWith("magnet:", true)) {
+                                    onPlayMagnetOrUrl(primarySource.url, item.title)
+                                } else {
+                                    onPlayRequest(
+                                        PlayerLaunchRequest(
+                                            mediaId = item.id,
+                                            title = item.title,
+                                            subtitle = primarySource.label,
+                                            streamUrl = primarySource.url,
+                                            format = primarySource.format,
+                                            startPositionMs = resumePositionMs,
+                                            artworkRes = item.backdropRes ?: item.posterRes,
+                                            artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                            mediaType = item.type
+                                        )
                                     )
-                                )
+                                }
                             }
                         },
                         enabled = primarySource != null,
@@ -256,7 +273,7 @@ fun DetailScreen(
                                 onDownloadSource(item.title, target.quality, target)
                             }
                         },
-                        enabled = primarySource != null,
+                        enabled = downloadableSource != null,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -271,72 +288,72 @@ fun DetailScreen(
             }
         }
 
-        // Stream Sources Selector
-        if (item.sources.isNotEmpty()) {
-            item(key = "sources_header") {
-                SectionHeader(
-                    title = "Stream Sources",
-                    subtitle = "Choose format mirror or offline download",
-                    modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
-                )
+        // Stream Sources / Stremio Addon Stream Resolver
+        item(key = "sources_header") {
+            SectionHeader(
+                title = "Stream Sources",
+                subtitle = if (isResolvingStreams) "Querying enabled Stremio addons..." else "${allSources.size} source(s) available",
+                modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
+            )
+        }
+
+        if (isResolvingStreams) {
+            item(key = "sources_loading") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = StarlightCyan, modifier = Modifier.size(20.dp))
+                    Text("Resolving live streams from enabled addons...", style = MaterialTheme.typography.bodySmall)
+                }
             }
-            items(item.sources, key = { it.id }) { source ->
+        }
+
+        if (allSources.isEmpty() && !isResolvingStreams) {
+            item(key = "no_sources_info") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Text(
+                        text = "No streams returned yet. Enable a Stremio stream provider addon in Addons, or paste a direct stream/magnet link using Quick Play.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(allSources, key = { it.id + it.url }) { source ->
                 SourceRowCard(
                     source = source,
                     onPlay = {
-                        onPlayRequest(
-                            PlayerLaunchRequest(
-                                mediaId = item.id,
-                                title = item.title,
-                                subtitle = "${source.label} · ${source.quality}",
-                                streamUrl = source.url,
-                                format = source.format,
-                                artworkRes = item.backdropRes ?: item.posterRes,
-                                artworkUrl = item.backdropUrl ?: item.posterUrl,
-                                mediaType = item.type
+                        if (source.url.startsWith("magnet:", true)) {
+                            onPlayMagnetOrUrl(source.url, item.title)
+                        } else {
+                            onPlayRequest(
+                                PlayerLaunchRequest(
+                                    mediaId = item.id,
+                                    title = item.title,
+                                    subtitle = "${source.label} · ${source.quality}",
+                                    streamUrl = source.url,
+                                    format = source.format,
+                                    artworkRes = item.backdropRes ?: item.posterRes,
+                                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                    mediaType = item.type
+                                )
                             )
-                        )
+                        }
                     },
                     onDownload = {
                         onDownloadSource(item.title, source.quality, source)
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
-                )
-            }
-        }
-
-        // Episodes List
-        if (item.episodes.isNotEmpty()) {
-            item(key = "episodes_header") {
-                SectionHeader(
-                    title = "Episodes (${item.episodes.size})",
-                    subtitle = "Season 1 · Tap to play or save offline",
-                    modifier = Modifier.padding(top = 24.dp, bottom = 10.dp)
-                )
-            }
-            items(item.episodes, key = { it.id }) { ep ->
-                EpisodeRowCard(
-                    episode = ep,
-                    seriesTitle = item.title,
-                    onPlay = {
-                        val src = ep.sources.firstOrNull() ?: return@EpisodeRowCard
-                        onPlayRequest(
-                            PlayerLaunchRequest(
-                                mediaId = ep.id,
-                                title = item.title,
-                                subtitle = "S${ep.season} E${ep.number} · ${ep.title}",
-                                streamUrl = src.url,
-                                format = src.format,
-                                artworkRes = ep.thumbnailRes ?: item.posterRes,
-                                mediaType = MediaType.EPISODE
-                            )
-                        )
-                    },
-                    onDownload = {
-                        val src = ep.sources.firstOrNull() ?: return@EpisodeRowCard
-                        onDownloadSource("${item.title} - E${ep.number}", ep.title, src)
-                    },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
         }
@@ -357,6 +374,7 @@ private fun SourceRowCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
+            .tvFocusable(shape = RoundedCornerShape(14.dp))
             .clickable(onClick = onPlay)
     ) {
         Row(
@@ -401,103 +419,6 @@ private fun SourceRowCard(
                     contentDescription = "Play ${source.label}",
                     tint = Color.White
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EpisodeRowCard(
-    episode: EpisodeItem,
-    seriesTitle: String,
-    onPlay: () -> Unit,
-    onDownload: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val src = episode.sources.firstOrNull()
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onPlay)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(108.dp)
-                    .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(10.dp))
-            ) {
-                NetStarArtwork(
-                    drawableRes = episode.thumbnailRes,
-                    imageUrl = null,
-                    contentDescription = episode.title,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ObsidianBlack.copy(alpha = 0.72f))
-                ) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = StarlightCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "E${episode.number} · ${episode.title}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = episode.synopsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 6.dp)
-                ) {
-                    Text(
-                        text = episode.durationLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (src != null) {
-                        FormatBadge(text = src.format.badge)
-                    }
-                }
-            }
-            if (src?.isDownloadable == true) {
-                IconButton(onClick = onDownload) {
-                    Icon(
-                        Icons.Filled.Download,
-                        contentDescription = "Download $seriesTitle episode ${episode.number}",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
             }
         }
     }

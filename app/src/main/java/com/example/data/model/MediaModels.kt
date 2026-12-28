@@ -112,7 +112,11 @@ data class MediaItem(
     val backdropUrl: String? = null,
     val sources: List<StreamSource> = emptyList(),
     val episodes: List<EpisodeItem> = emptyList(),
-    val providerName: String = "Open Cinema"
+    val providerName: String = "Addon",
+    val catalogName: String = "Catalog",
+    val addonBaseUrl: String? = null,
+    val stremioType: String? = null,
+    val stremioId: String? = null
 )
 
 data class PlayerLaunchRequest(
@@ -152,6 +156,27 @@ data class DetectedStream(
     val detectedAtMs: Long = System.currentTimeMillis()
 )
 
+enum class NetStarThemePreset(
+    val displayName: String,
+    val primaryHex: Long,
+    val secondaryHex: Long,
+    val containerHex: Long
+) {
+    STARLIGHT_CYAN("Cyan", 0xFF38BDF8, 0xFFA78BFA, 0xFF0E2F44),
+    CRIMSON_CINEMA("Crimson", 0xFFF43F5E, 0xFFFB923C, 0xFF3B1320),
+    EMERALD_SHIELD("Emerald", 0xFF34D399, 0xFF38BDF8, 0xFF0F2E24),
+    AMBER_GOLD("Gold", 0xFFFBBF24, 0xFFF97316, 0xFF3A2A0A),
+    STELLAR_VIOLET("Violet", 0xFFA78BFA, 0xFFEC4899, 0xFF2B214A),
+    ELECTRIC_BLUE("Blue", 0xFF60A5FA, 0xFF22D3EE, 0xFF13294B)
+}
+
+enum class DohProviderOption(val label: String, val endpoint: String) {
+    CLOUDFLARE("Cloudflare", "https://cloudflare-dns.com/dns-query"),
+    GOOGLE("Google", "https://dns.google/resolve"),
+    ADGUARD("AdGuard", "https://dns.adguard-dns.com/resolve"),
+    QUAD9("Quad9", "https://dns.quad9.net:5053/dns-query")
+}
+
 data class AppSettings(
     val adBlockEnabled: Boolean = true,
     val blockTrackers: Boolean = true,
@@ -164,5 +189,13 @@ data class AppSettings(
     val autoPlayNext: Boolean = true,
     val preferHardwareDecoder: Boolean = true,
     val wifiOnlyDownloads: Boolean = false,
-    val webBridgeHomeUrl: String = "https://peach.blender.org/download/"
+    val webBridgeHomeUrl: String = "https://peach.blender.org/download/",
+    val profileName: String = "Net Star Viewer",
+    val autoReloadEnabled: Boolean = true,
+    val autoUpdateReposEnabled: Boolean = true,
+    val dohEnabled: Boolean = false,
+    val dohProviderUrl: String = DohProviderOption.CLOUDFLARE.endpoint,
+    val httpsOnlyLinks: Boolean = true,
+    val preferredVpnPackage: String = "ch.protonvpn.android",
+    val themePresetName: String = NetStarThemePreset.STARLIGHT_CYAN.name
 )

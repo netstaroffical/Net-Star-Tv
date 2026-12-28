@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:startColor="#080D13"
+                android:centerColor="#0F2235"
+                android:endColor="#1F183B"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:width="112dp"
+        android:height="112dp"
+        android:gravity="center"
+        android:drawable="@drawable/net_star_icon_1798489308689" />
+    <item
+        android:width="320dp"
+        android:height="4dp"
+        android:gravity="bottom">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="0"
+                android:startColor="#38BDF8"
+                android:endColor="#A78BFA"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

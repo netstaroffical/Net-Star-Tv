@@ -60,6 +60,7 @@ fun ContinueWatchingCard(
         modifier = modifier
             .width(232.dp)
             .clip(RoundedCornerShape(16.dp))
+            .tvFocusable(shape = RoundedCornerShape(16.dp))
             .clickable(onClick = onResume)
             .testTag("continue_card_${entry.mediaId}")
     ) {
@@ -182,6 +183,7 @@ fun MediaPosterCard(
         modifier = modifier
             .width(142.dp)
             .clip(RoundedCornerShape(14.dp))
+            .tvFocusable(shape = RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("poster_card_${item.id}")
     ) {

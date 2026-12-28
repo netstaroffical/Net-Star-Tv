@@ -21,7 +21,7 @@ interface NetStarDao {
     @Query("DELETE FROM continue_watching")
     suspend fun clearContinueWatching()
 
-    // Watchlist
+    // Watchlist / Favorites
     @Query("SELECT mediaId FROM watchlist ORDER BY addedAt DESC")
     fun observeWatchlistIds(): Flow<List<String>>
 
@@ -32,8 +32,11 @@ interface NetStarDao {
     suspend fun removeFromWatchlist(mediaId: String)
 
     // Live TV Channels
-    @Query("SELECT * FROM live_channels ORDER BY isFavorite DESC, category ASC, name ASC")
+    @Query("SELECT * FROM live_channels ORDER BY isFavorite DESC, catalogName ASC, name ASC")
     fun observeLiveChannels(): Flow<List<LiveChannelEntity>>
+
+    @Query("SELECT id FROM live_channels WHERE isFavorite = 1")
+    suspend fun getFavoriteLiveChannelIds(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLiveChannels(channels: List<LiveChannelEntity>)
@@ -44,12 +47,21 @@ interface NetStarDao {
     @Query("DELETE FROM live_channels WHERE id = :id")
     suspend fun deleteLiveChannel(id: String)
 
+    @Query("DELETE FROM live_channels WHERE sourcePlaylist = :playlistName AND isFavorite = 0")
+    suspend fun deleteNonFavoriteChannelsByPlaylist(playlistName: String)
+
+    @Query("DELETE FROM live_channels WHERE sourcePlaylist = 'Built-in'")
+    suspend fun deleteLegacyBuiltinChannels()
+
     @Query("SELECT COUNT(*) FROM live_channels")
     suspend fun countLiveChannels(): Int
 
     // Extensions & Bridges
     @Query("SELECT * FROM extensions ORDER BY isEnabled DESC, name ASC")
     fun observeExtensions(): Flow<List<ExtensionEntity>>
+
+    @Query("SELECT * FROM extensions WHERE isEnabled = 1")
+    suspend fun getEnabledExtensions(): List<ExtensionEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertExtension(extension: ExtensionEntity)
@@ -62,6 +74,9 @@ interface NetStarDao {
 
     @Query("DELETE FROM extensions WHERE id = :id")
     suspend fun deleteExtension(id: String)
+
+    @Query("SELECT COUNT(*) FROM extensions WHERE id = :id")
+    suspend fun countExtensionById(id: String): Int
 
     @Query("SELECT COUNT(*) FROM extensions")
     suspend fun countExtensions(): Int
@@ -88,8 +103,8 @@ interface NetStarDao {
     @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
     suspend fun getDownloadById(id: String): DownloadEntity?
 
-    // Custom Media (from extensions / quick-add / torrent bridge)
-    @Query("SELECT * FROM custom_media ORDER BY addedAt DESC")
+    // Custom & Stremio Addon Media
+    @Query("SELECT * FROM custom_media ORDER BY catalogName ASC, addedAt DESC")
     fun observeCustomMedia(): Flow<List<CustomMediaEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -97,6 +112,9 @@ interface NetStarDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCustomMediaList(items: List<CustomMediaEntity>)
+
+    @Query("DELETE FROM custom_media WHERE providerName = :providerName AND addonBaseUrl IS NOT NULL")
+    suspend fun deleteAddonCatalogByProvider(providerName: String)
 
     @Query("DELETE FROM custom_media WHERE id = :id")
     suspend fun deleteCustomMedia(id: String)

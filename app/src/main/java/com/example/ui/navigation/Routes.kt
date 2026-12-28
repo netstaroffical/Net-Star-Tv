@@ -3,6 +3,8 @@ package com.example.ui.navigation
 object Routes {
     const val HOME = "home"
     const val LIVE_TV = "live_tv"
+    const val KIDS = "kids"
+    const val FAVORITES = "favorites"
     const val EXPLORE = "explore"
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"

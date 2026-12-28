@@ -2,14 +2,15 @@
     <string name="app_name">Net Star</string>
     <string name="nav_home">Home</string>
     <string name="nav_live_tv">Live TV</string>
-    <string name="nav_explore">Extensions</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="nav_explore">Addons</string>
     <string name="nav_downloads">Downloads</string>
     <string name="nav_settings">Settings</string>
 
     <string name="home_continue_watching">Continue Watching</string>
-    <string name="home_featured_movies">Movies &amp; Specials</string>
+    <string name="home_featured_movies">Movies &amp; Catalogs</string>
     <string name="home_web_series">Web Episodes</string>
-    <string name="home_my_list">My Watchlist</string>
+    <string name="home_my_list">Favorites</string>
     <string name="home_quick_stream">Play URL / Magnet</string>
     <string name="home_open_web_bridge">Web Bridge</string>
     <string name="home_removed_continue">Removed from Continue Watching</string>
@@ -26,6 +27,10 @@
     <string name="live_tv_title">Live TV</string>
     <string name="live_tv_import_m3u">Import M3U</string>
     <string name="live_tv_badge">LIVE</string>
+
+    <string name="favorites_title">Favorites</string>
+    <string name="favorites_empty_title">No favorites yet</string>
+    <string name="favorites_empty_subtitle">Tap the heart or bookmark icon on any Live TV channel, movie, or addon item to save it here.</string>
 
     <string name="explore_title">Extensions &amp; Bridges</string>
     <string name="explore_add_extension">Add Extension</string>
@@ -47,5 +52,5 @@
     <string name="cd_search">Search media</string>
     <string name="cd_back">Go back</string>
     <string name="cd_play_pause">Play or pause video</string>
-    <string name="cd_favorite">Toggle watchlist</string>
+    <string name="cd_favorite">Toggle favorite</string>
 </resources>

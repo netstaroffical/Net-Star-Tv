@@ -20,15 +20,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoSettings
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -48,10 +58,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.AppSettings
+import com.example.data.model.DohProviderOption
+import com.example.data.model.NetStarThemePreset
+import com.example.data.network.VpnLauncher
+import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatBytes
+import com.example.ui.components.tvFocusable
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
@@ -74,11 +92,21 @@ fun SettingsScreen(
     onSaveAndTestBridge: (String) -> Unit,
     onDefaultSpeedChange: (Float) -> Unit,
     onAutoPlayNextChange: (Boolean) -> Unit,
+    onAutoReloadChange: (Boolean) -> Unit,
+    onAutoUpdateReposChange: (Boolean) -> Unit,
+    onSyncNow: () -> Unit,
+    onThemePresetChange: (String) -> Unit,
+    onDohEnabledChange: (Boolean) -> Unit,
+    onDohProviderChange: (String) -> Unit,
+    onHttpsOnlyChange: (Boolean) -> Unit,
+    onPreferredVpnChange: (String) -> Unit,
+    onLaunchVpn: () -> Unit,
     onHwDecoderChange: (Boolean) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onClearContinueWatching: () -> Unit
 ) {
     var bridgeInput by remember(settings.torrentBridgeUrl) { mutableStateOf(settings.torrentBridgeUrl) }
+    var dohInput by remember(settings.dohProviderUrl) { mutableStateOf(settings.dohProviderUrl) }
     var whitelistInput by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -100,10 +128,246 @@ fun SettingsScreen(
                     color = Color.White
                 )
                 Text(
-                    text = "Ad-Blocker Shield, Video Engine, Torrent Bridge & Privacy",
+                    text = "Themes, VPN, DoH / HTTPS, Ad-Shield, Bridges & About",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Custom Multi-Color Themes Section
+        item(key = "themes_section") {
+            SectionHeader(
+                title = "Appearance & Custom Themes",
+                subtitle = "Switch Net Star dark cinema accent palette anytime",
+                modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Palette,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Theme Color Preset", style = MaterialTheme.typography.titleMedium)
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(NetStarThemePreset.entries) { preset ->
+                            val selected = settings.themePresetName == preset.name
+                            val primary = Color(preset.primaryHex)
+                            val secondary = Color(preset.secondaryHex)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) Color(preset.containerHex)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) primary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .tvFocusable(shape = RoundedCornerShape(14.dp), focusedBorderColor = primary)
+                                    .clickable { onThemePresetChange(preset.name) }
+                                    .testTag("theme_preset_${preset.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(primary)
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(secondary)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = preset.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // One-Touch VPN, DoH & HTTPS Links Section
+        item(key = "network_security_section") {
+            SectionHeader(
+                title = "VPN, DoH & HTTPS Security",
+                subtitle = "One-touch Proton VPN launcher, DNS-over-HTTPS & encrypted links",
+                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.VpnKey,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("One-Touch VPN Key", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Choose your preferred VPN app (Proton VPN prioritized by default, falls back to any installed VPN or System VPN Settings).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VpnLauncher.supportedVpns.forEach { vpn ->
+                            val selected = settings.preferredVpnPackage == vpn.packageName
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onPreferredVpnChange(vpn.packageName) },
+                                label = { Text(vpn.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onLaunchVpn,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_launch_vpn_button")
+                    ) {
+                        Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Launch VPN Now")
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            Icons.Filled.Dns,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (settings.dohEnabled) "Encrypted DNS active for addons & streams"
+                                else "Using device default DNS",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.dohEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.dohEnabled,
+                            onCheckedChange = onDohEnabledChange,
+                            modifier = Modifier.testTag("settings_doh_switch")
+                        )
+                    }
+
+                    if (settings.dohEnabled) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DohProviderOption.entries.forEach { option ->
+                                FilterChip(
+                                    selected = settings.dohProviderUrl == option.endpoint,
+                                    onClick = {
+                                        dohInput = option.endpoint
+                                        onDohProviderChange(option.endpoint)
+                                    },
+                                    label = { Text(option.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = dohInput,
+                                onValueChange = { dohInput = it },
+                                label = { Text("DoH HTTPS Endpoint") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { onDohProviderChange(dohInput) }) {
+                                Text("Save")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Enforce HTTPS Links", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                "Upgrades external http:// links to https:// (keeps local LAN TorrServer bridges intact)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.httpsOnlyLinks,
+                            onCheckedChange = onHttpsOnlyChange,
+                            modifier = Modifier.testTag("settings_https_switch")
+                        )
+                    }
+                }
             }
         }
 
@@ -275,6 +539,18 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    SettingToggleRow("Auto-Reload Live TV & Addons", "Refreshes on launch, resume & reconnect (TV & mobile)", settings.autoReloadEnabled, onAutoReloadChange)
+                    SettingToggleRow("Auto-Update Bridges & Repos", "Health-pings TorrServer bridges & syncs repos/addons automatically", settings.autoUpdateReposEnabled, onAutoUpdateReposChange)
+                    OutlinedButton(
+                        onClick = onSyncNow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_sync_repos_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Update Bridges, Addons & Playlists Now")
+                    }
                     SettingToggleRow("Hardware Video Decoder", "Recommended for 4K / HDR efficiency", settings.preferHardwareDecoder, onHwDecoderChange)
                     SettingToggleRow("Auto-Play Next Episode", "Continue smoothly through web series", settings.autoPlayNext, onAutoPlayNextChange)
                     SettingToggleRow("Wi-Fi Only Downloads", "Avoid mobile data for large files", settings.wifiOnlyDownloads, onWifiOnlyChange)
@@ -325,23 +601,75 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "version_footer") {
-            Column(
+        // About Net Star TV (last section in Settings)
+        item(key = "about_section") {
+            SectionHeader(
+                title = "About",
+                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 28.dp, bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("settings_about_card")
             ) {
-                Text(
-                    text = "Net Star v1.0",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Media3 ExoPlayer · Material Design 3 Dark",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                )
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NetStarArtwork(
+                            drawableRes = R.drawable.net_star_icon_1798489308689,
+                            imageUrl = null,
+                            contentDescription = "Net Star TV",
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Net Star TV",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Platforms", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Android Mobile · Google TV · Fire TV", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Default Movie DB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Cinemeta (Stremio Addon)", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Engine & Shield", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Media3 ExoPlayer · DoH · Ad-Shield", style = MaterialTheme.typography.labelSmall, color = ShieldEmerald)
+                    }
+                }
             }
         }
     }

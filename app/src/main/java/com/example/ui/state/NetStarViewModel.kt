@@ -16,7 +16,9 @@ import com.example.data.model.MediaType
 import com.example.data.model.ParsedMagnet
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
+import com.example.data.model.StreamSource
 import com.example.data.network.MagnetParser
+import com.example.data.network.NetStarHttpClient
 import com.example.data.repository.NetStarRepository
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -66,13 +69,38 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     private val _webBridgeUrl = MutableStateFlow("https://peach.blender.org/download/")
     val webBridgeUrl: StateFlow<String> = _webBridgeUrl.asStateFlow()
 
+    private val _resolvedAddonStreams = MutableStateFlow<List<StreamSource>>(emptyList())
+    val resolvedAddonStreams: StateFlow<List<StreamSource>> = _resolvedAddonStreams.asStateFlow()
+
+    private val _isResolvingStreams = MutableStateFlow(false)
+    val isResolvingStreams: StateFlow<Boolean> = _isResolvingStreams.asStateFlow()
+
+    private val _lastSyncedAtMs = MutableStateFlow(0L)
+    val lastSyncedAtMs: StateFlow<Long> = _lastSyncedAtMs.asStateFlow()
+
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 4)
     val feedback: SharedFlow<UiFeedback> = _feedback.asSharedFlow()
 
     init {
         viewModelScope.launch {
+            repository.settings.collect { s ->
+                NetStarHttpClient.configure(
+                    dohEnabled = s.dohEnabled,
+                    dohEndpoint = s.dohProviderUrl,
+                    httpsOnlyLinks = s.httpsOnlyLinks
+                )
+            }
+        }
+        viewModelScope.launch {
             repository.ensureSeeded()
+            val initialSettings = repository.settings.first()
+            NetStarHttpClient.configure(
+                dohEnabled = initialSettings.dohEnabled,
+                dohEndpoint = initialSettings.dohProviderUrl,
+                httpsOnlyLinks = initialSettings.httpsOnlyLinks
+            )
             refreshStorageUsage()
+            syncAllEnabledSources(showFeedback = false)
         }
     }
 
@@ -108,14 +136,56 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         initialValue = NetStarUiState()
     )
 
-    val heroMedia: MediaItem get() = repository.getHeroMedia()
-    val movies: List<MediaItem> get() = repository.getMovies()
-    val webSeries: List<MediaItem> get() = repository.getWebSeries()
+    fun syncAllEnabledSources(showFeedback: Boolean = true) {
+        if (_isSyncingExtension.value) return
+        viewModelScope.launch {
+            _isSyncingExtension.value = true
+            val currentSettings = repository.settings.first()
+            NetStarHttpClient.configure(
+                dohEnabled = currentSettings.dohEnabled,
+                dohEndpoint = currentSettings.dohProviderUrl,
+                httpsOnlyLinks = currentSettings.httpsOnlyLinks
+            )
+            val summary = runCatching {
+                repository.syncAllEnabledSources(includeBridges = currentSettings.autoUpdateReposEnabled)
+            }.getOrElse { "Sync failed: ${it.message}" }
+            _lastSyncedAtMs.value = System.currentTimeMillis()
+            _isSyncingExtension.value = false
+            if (showFeedback) {
+                emitFeedback(summary)
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        val autoReload = uiState.value.settings.autoReloadEnabled
+        val elapsed = System.currentTimeMillis() - _lastSyncedAtMs.value
+        if (autoReload && elapsed > 120_000L) {
+            syncAllEnabledSources(showFeedback = false)
+        }
+    }
 
     fun findMedia(mediaId: String): MediaItem? {
-        repository.findMediaById(mediaId)?.let { return it }
         val custom = uiState.value.customMedia.firstOrNull { it.id == mediaId } ?: return null
         return repository.customMediaToDomain(custom)
+    }
+
+    fun loadStreamsForItem(item: MediaItem) {
+        val type = item.stremioType ?: return
+        val id = item.stremioId ?: return
+        viewModelScope.launch {
+            _isResolvingStreams.value = true
+            _resolvedAddonStreams.value = emptyList()
+            val streams = runCatching { repository.resolveStremioStreams(type, id) }
+                .getOrDefault(emptyList())
+            _resolvedAddonStreams.value = streams
+            _isResolvingStreams.value = false
+        }
+    }
+
+    fun clearResolvedStreams() {
+        _resolvedAddonStreams.value = emptyList()
+        _isResolvingStreams.value = false
     }
 
     fun setSearchQuery(query: String) {
@@ -152,7 +222,8 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                         title = parsed.displayName,
                         url = parsed.rawUri,
                         subtitle = "Magnet · ${parsed.trackers.size} trackers",
-                        provider = "Torrent Bridge"
+                        provider = "Torrent Bridge",
+                        catalogName = "Torrents"
                     )
                 }
             }
@@ -160,28 +231,30 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
             return false
         }
 
-        val format = StreamFormat.detect(clean)
+        val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(clean)
+        val format = StreamFormat.detect(normalizedUrl)
         val displayTitle = title.ifBlank {
-            clean.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
+            normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
         }
         if (saveToLibrary) {
             viewModelScope.launch {
                 repository.saveCustomStream(
                     title = displayTitle,
-                    url = clean,
+                    url = normalizedUrl,
                     subtitle = "${format.badge} Direct Stream",
-                    provider = "Quick Play"
+                    provider = "Quick Play",
+                    catalogName = "Custom Streams"
                 )
             }
         }
         openPlayer(
             PlayerLaunchRequest(
-                mediaId = "stream_${clean.hashCode().toUInt().toString(16)}",
+                mediaId = "stream_${normalizedUrl.hashCode().toUInt().toString(16)}",
                 title = displayTitle,
                 subtitle = "${format.badge} Stream",
-                streamUrl = clean,
+                streamUrl = normalizedUrl,
                 format = format,
-                isLive = format == StreamFormat.HLS && clean.contains("live", ignoreCase = true),
+                isLive = format == StreamFormat.HLS && normalizedUrl.contains("live", ignoreCase = true),
                 mediaType = MediaType.WEB_STREAM
             )
         )
@@ -272,19 +345,20 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         val isSaved = uiState.value.watchlistIds.contains(mediaId)
         viewModelScope.launch {
             repository.toggleWatchlist(mediaId, isSaved)
-            emitFeedback(if (isSaved) "Removed from Watchlist" else "Saved to Watchlist")
+            emitFeedback(if (isSaved) "Removed from Favorites" else "Saved to Favorites")
         }
     }
 
     fun toggleLiveChannelFavorite(channel: LiveChannelEntity) {
         viewModelScope.launch {
             repository.toggleLiveChannelFavorite(channel.id, !channel.isFavorite)
+            emitFeedback(if (channel.isFavorite) "Removed from Favorites" else "Added ${channel.name} to Favorites")
         }
     }
 
-    fun importRawM3u(rawText: String, playlistName: String) {
+    fun importRawM3u(rawText: String, playlistName: String, catalogName: String = "") {
         viewModelScope.launch {
-            repository.importRawM3u(rawText, playlistName)
+            repository.importRawM3u(rawText, playlistName, catalogName)
                 .onSuccess { count -> emitFeedback("Imported $count Live TV channels") }
                 .onFailure { err -> emitFeedback(err.message ?: "Failed to parse M3U") }
         }
@@ -297,13 +371,18 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun addOrSyncExtension(url: String, type: ExtensionType, customName: String?) {
+    fun addOrSyncExtension(
+        url: String,
+        type: ExtensionType,
+        customName: String?,
+        catalogName: String? = null
+    ) {
         if (_isSyncingExtension.value) return
         viewModelScope.launch {
             _isSyncingExtension.value = true
-            repository.addOrSyncExtension(url, type, customName)
+            repository.addOrSyncExtension(url, type, customName, catalogName)
                 .onSuccess { msg -> emitFeedback(msg) }
-                .onFailure { err -> emitFeedback("Sync failed: ${err.message}") }
+                .onFailure { err -> emitFeedback(err.message ?: "Sync failed") }
             _isSyncingExtension.value = false
         }
     }
@@ -311,6 +390,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     fun setExtensionEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
             repository.setExtensionEnabled(id, enabled)
+            if (enabled) syncAllEnabledSources(showFeedback = false)
         }
     }
 
@@ -324,7 +404,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     fun deleteCustomMedia(id: String) {
         viewModelScope.launch {
             repository.deleteCustomMedia(id)
-            emitFeedback("Removed custom stream")
+            emitFeedback("Removed catalog item")
         }
     }
 
@@ -447,6 +527,69 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     fun setWebBridgeHomeUrl(url: String) {
         viewModelScope.launch { repository.settingsStore.setWebBridgeHomeUrl(url) }
+    }
+
+    fun setProfileName(name: String) {
+        viewModelScope.launch {
+            repository.settingsStore.setProfileName(name)
+            emitFeedback("Profile updated")
+        }
+    }
+
+    fun setAutoReloadEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setAutoReloadEnabled(enabled)
+            emitFeedback(if (enabled) "Auto-reload enabled" else "Auto-reload paused")
+        }
+    }
+
+    fun setAutoUpdateReposEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setAutoUpdateReposEnabled(enabled)
+            emitFeedback(
+                if (enabled) "Auto-update bridges & repos enabled"
+                else "Auto-update bridges & repos paused"
+            )
+        }
+    }
+
+    fun setDohEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setDohEnabled(enabled)
+            emitFeedback(if (enabled) "DNS-over-HTTPS (DoH) enabled" else "DNS-over-HTTPS disabled")
+        }
+    }
+
+    fun setDohProviderUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("https://", ignoreCase = true)) {
+            emitFeedback("DoH endpoint must start with https://")
+            return
+        }
+        viewModelScope.launch {
+            repository.settingsStore.setDohProviderUrl(clean)
+            emitFeedback("DoH provider updated")
+        }
+    }
+
+    fun setHttpsOnlyLinks(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setHttpsOnlyLinks(enabled)
+            emitFeedback(if (enabled) "HTTPS-only links enforced" else "HTTP & HTTPS links allowed")
+        }
+    }
+
+    fun setPreferredVpnPackage(packageName: String) {
+        viewModelScope.launch {
+            repository.settingsStore.setPreferredVpnPackage(packageName)
+            emitFeedback("Preferred VPN saved")
+        }
+    }
+
+    fun setThemePresetName(presetName: String) {
+        viewModelScope.launch {
+            repository.settingsStore.setThemePresetName(presetName)
+        }
     }
 
     fun emitFeedback(message: String) {

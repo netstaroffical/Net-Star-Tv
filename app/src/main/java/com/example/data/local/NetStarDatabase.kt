@@ -14,7 +14,7 @@ import androidx.room.RoomDatabase
         DownloadEntity::class,
         CustomMediaEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class NetStarDatabase : RoomDatabase() {

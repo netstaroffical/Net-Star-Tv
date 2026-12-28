@@ -30,11 +30,12 @@ data class LiveChannelEntity(
     @PrimaryKey val id: String,
     val name: String,
     val category: String,
+    val catalogName: String = "Others",
     val streamUrl: String,
     val logoUrl: String? = null,
     val quality: String = "HD",
     val country: String = "INTL",
-    val sourcePlaylist: String = "Built-in",
+    val sourcePlaylist: String = "Custom M3U",
     val isFavorite: Boolean = false
 )
 
@@ -42,6 +43,7 @@ data class LiveChannelEntity(
 data class ExtensionEntity(
     @PrimaryKey val id: String,
     val name: String,
+    val catalogName: String = "",
     val version: String,
     val typeName: String,
     val endpointUrl: String,
@@ -80,7 +82,14 @@ data class CustomMediaEntity(
     val streamUrl: String,
     val formatName: String,
     val mediaTypeName: String,
+    val catalogName: String = "Custom Streams",
     val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val year: String = "",
+    val rating: String = "",
     val providerName: String = "Extension",
+    val addonBaseUrl: String? = null,
+    val stremioType: String? = null,
+    val stremioId: String? = null,
     val addedAt: Long = System.currentTimeMillis()
 )

@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
+import com.example.data.model.DohProviderOption
+import com.example.data.model.NetStarThemePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -31,6 +33,14 @@ class SettingsDataStore(private val context: Context) {
         val PREFER_HW_DECODER = booleanPreferencesKey("prefer_hw_decoder")
         val WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
         val WEB_BRIDGE_HOME_URL = stringPreferencesKey("web_bridge_home_url")
+        val PROFILE_NAME = stringPreferencesKey("profile_name")
+        val AUTO_RELOAD_ENABLED = booleanPreferencesKey("auto_reload_enabled")
+        val AUTO_UPDATE_REPOS_ENABLED = booleanPreferencesKey("auto_update_repos_enabled")
+        val DOH_ENABLED = booleanPreferencesKey("doh_enabled")
+        val DOH_PROVIDER_URL = stringPreferencesKey("doh_provider_url")
+        val HTTPS_ONLY_LINKS = booleanPreferencesKey("https_only_links")
+        val PREFERRED_VPN_PACKAGE = stringPreferencesKey("preferred_vpn_package")
+        val THEME_PRESET_NAME = stringPreferencesKey("theme_preset_name")
     }
 
     val settingsFlow: Flow<AppSettings> = context.netStarDataStore.data.map { prefs ->
@@ -46,7 +56,15 @@ class SettingsDataStore(private val context: Context) {
             autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             preferHardwareDecoder = prefs[Keys.PREFER_HW_DECODER] ?: true,
             wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
-            webBridgeHomeUrl = prefs[Keys.WEB_BRIDGE_HOME_URL] ?: "https://peach.blender.org/download/"
+            webBridgeHomeUrl = prefs[Keys.WEB_BRIDGE_HOME_URL] ?: "https://peach.blender.org/download/",
+            profileName = prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer",
+            autoReloadEnabled = prefs[Keys.AUTO_RELOAD_ENABLED] ?: true,
+            autoUpdateReposEnabled = prefs[Keys.AUTO_UPDATE_REPOS_ENABLED] ?: true,
+            dohEnabled = prefs[Keys.DOH_ENABLED] ?: false,
+            dohProviderUrl = prefs[Keys.DOH_PROVIDER_URL] ?: DohProviderOption.CLOUDFLARE.endpoint,
+            httpsOnlyLinks = prefs[Keys.HTTPS_ONLY_LINKS] ?: true,
+            preferredVpnPackage = prefs[Keys.PREFERRED_VPN_PACKAGE] ?: "ch.protonvpn.android",
+            themePresetName = prefs[Keys.THEME_PRESET_NAME] ?: NetStarThemePreset.STARLIGHT_CYAN.name
         )
     }
 
@@ -119,5 +137,39 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setWebBridgeHomeUrl(url: String) {
         context.netStarDataStore.edit { it[Keys.WEB_BRIDGE_HOME_URL] = url.trim() }
+    }
+
+    suspend fun setProfileName(name: String) {
+        val clean = name.trim().ifBlank { "Net Star Viewer" }
+        context.netStarDataStore.edit { it[Keys.PROFILE_NAME] = clean }
+    }
+
+    suspend fun setAutoReloadEnabled(enabled: Boolean) {
+        context.netStarDataStore.edit { it[Keys.AUTO_RELOAD_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoUpdateReposEnabled(enabled: Boolean) {
+        context.netStarDataStore.edit { it[Keys.AUTO_UPDATE_REPOS_ENABLED] = enabled }
+    }
+
+    suspend fun setDohEnabled(enabled: Boolean) {
+        context.netStarDataStore.edit { it[Keys.DOH_ENABLED] = enabled }
+    }
+
+    suspend fun setDohProviderUrl(url: String) {
+        val clean = url.trim().ifBlank { DohProviderOption.CLOUDFLARE.endpoint }
+        context.netStarDataStore.edit { it[Keys.DOH_PROVIDER_URL] = clean }
+    }
+
+    suspend fun setHttpsOnlyLinks(enabled: Boolean) {
+        context.netStarDataStore.edit { it[Keys.HTTPS_ONLY_LINKS] = enabled }
+    }
+
+    suspend fun setPreferredVpnPackage(pkg: String) {
+        context.netStarDataStore.edit { it[Keys.PREFERRED_VPN_PACKAGE] = pkg }
+    }
+
+    suspend fun setThemePresetName(name: String) {
+        context.netStarDataStore.edit { it[Keys.THEME_PRESET_NAME] = name }
     }
 }

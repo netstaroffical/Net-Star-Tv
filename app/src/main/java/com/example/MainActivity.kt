@@ -1,6 +1,13 @@
 package com.example
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,30 +19,38 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.ChildCare
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -43,6 +58,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +70,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -64,13 +84,18 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.model.DownloadStatus
 import com.example.data.model.ExtensionType
+import com.example.data.model.NetStarThemePreset
+import com.example.data.network.VpnLauncher
+import com.example.ui.components.AccountTopBarDialog
 import com.example.ui.components.MagnetBridgeDialog
 import com.example.ui.components.QuickPlayDialog
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.KidsScreen
 import com.example.ui.screens.LiveTvScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SettingsScreen
@@ -79,29 +104,41 @@ import com.example.ui.state.NetStarViewModel
 import com.example.ui.theme.DeepSlate
 import com.example.ui.theme.NetStarTheme
 import com.example.ui.theme.ObsidianBlack
-import com.example.ui.theme.StarlightCyan
-import com.example.ui.theme.StarlightCyanContainer
+import kotlinx.coroutines.delay
 
-private data class BottomNavTab(
+private data class NavTabItem(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
 
-private val mainTabs = listOf(
-    BottomNavTab(Routes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    BottomNavTab(Routes.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
-    BottomNavTab(Routes.EXPLORE, "Extensions", Icons.Filled.Extension, Icons.Outlined.Extension),
-    BottomNavTab(Routes.DOWNLOADS, "Downloads", Icons.Filled.Download, Icons.Outlined.Download),
-    BottomNavTab(Routes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+private val phoneBottomTabs = listOf(
+    NavTabItem(Routes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
+    NavTabItem(Routes.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    NavTabItem(Routes.FAVORITES, "Favorites", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    NavTabItem(Routes.EXPLORE, "Addons", Icons.Filled.Extension, Icons.Outlined.Extension),
+    NavTabItem(Routes.DOWNLOADS, "Downloads", Icons.Filled.Download, Icons.Outlined.Download)
 )
+
+private val tvSideTabs = listOf(
+    NavTabItem(Routes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
+    NavTabItem(Routes.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
+    NavTabItem(Routes.KIDS, "Kids", Icons.Filled.ChildCare, Icons.Outlined.ChildCare),
+    NavTabItem(Routes.FAVORITES, "Favorites", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    NavTabItem(Routes.EXPLORE, "Addons", Icons.Filled.Extension, Icons.Outlined.Extension),
+    NavTabItem(Routes.DOWNLOADS, "Downloads", Icons.Filled.Download, Icons.Outlined.Download),
+    NavTabItem(Routes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+)
+
+private val topLevelRoutes = (phoneBottomTabs + tvSideTabs).map { it.route }.toSet()
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: NetStarViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -109,7 +146,12 @@ class MainActivity : ComponentActivity() {
         )
         handleIncomingIntent(intent)
         setContent {
-            NetStarTheme {
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val activePreset = remember(state.settings.themePresetName) {
+                NetStarThemePreset.entries.firstOrNull { it.name == state.settings.themePresetName }
+                    ?: NetStarThemePreset.STARLIGHT_CYAN
+            }
+            NetStarTheme(preset = activePreset) {
                 NetStarRootApp(viewModel = viewModel)
             }
         }
@@ -132,17 +174,65 @@ class MainActivity : ComponentActivity() {
 private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activePlayerRequest by viewModel.activePlayerRequest.collectAsStateWithLifecycle()
     val pendingMagnet by viewModel.pendingMagnet.collectAsStateWithLifecycle()
     val webBridgeUrl by viewModel.webBridgeUrl.collectAsStateWithLifecycle()
+    val resolvedAddonStreams by viewModel.resolvedAddonStreams.collectAsStateWithLifecycle()
+    val isResolvingStreams by viewModel.isResolvingStreams.collectAsStateWithLifecycle()
+    val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickPlayDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
+
+    val isTelevision = remember(context) {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    // Auto-reload on app resume (throttled inside ViewModel) for both TV and mobile
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Auto-reload when Wi-Fi / Ethernet / Mobile network reconnects on TV or phone
+    DisposableEffect(context, uiState.settings.autoReloadEnabled) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null && uiState.settings.autoReloadEnabled) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    viewModel.onAppResumed()
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            runCatching { cm.registerNetworkCallback(request, callback) }
+            onDispose { runCatching { cm.unregisterNetworkCallback(callback) } }
+        } else {
+            onDispose {}
+        }
+    }
+
+    // Periodic foreground auto-reload every 10 minutes when enabled
+    LaunchedEffect(uiState.settings.autoReloadEnabled) {
+        while (uiState.settings.autoReloadEnabled) {
+            delay(10 * 60 * 1000L)
+            viewModel.syncAllEnabledSources(showFeedback = false)
+        }
+    }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showNavigationChrome = currentRoute in mainTabs.map { it.route }
+    val showNavigationChrome = currentRoute in topLevelRoutes
 
     val activeDownloadCount = remember(uiState.downloads) {
         uiState.downloads.count {
@@ -152,6 +242,40 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
 
     val customDomainItems = remember(uiState.customMedia) {
         uiState.customMedia.map { viewModel.repository.customMediaToDomain(it) }
+    }
+
+    val favoriteChannels = remember(uiState.liveChannels) {
+        uiState.liveChannels.filter { it.isFavorite }
+    }
+
+    val favoriteCatalogItems = remember(customDomainItems, uiState.watchlistIds) {
+        customDomainItems.filter { uiState.watchlistIds.contains(it.id) }
+    }
+
+    val kidsChannels = remember(uiState.liveChannels) {
+        uiState.liveChannels.filter {
+            it.catalogName.equals("Kids", ignoreCase = true) ||
+                it.category.contains("kids", ignoreCase = true)
+        }
+    }
+
+    val kidsCatalogItems = remember(customDomainItems) {
+        customDomainItems.filter {
+            it.catalogName.contains("kids", ignoreCase = true) ||
+                it.genres.any { g -> g.contains("kids", ignoreCase = true) || g.contains("animation", ignoreCase = true) }
+        }
+    }
+
+    val lastSyncedLabel = remember(lastSyncedAtMs) {
+        if (lastSyncedAtMs <= 0L) "Syncing on launch..."
+        else {
+            val secs = ((System.currentTimeMillis() - lastSyncedAtMs) / 1000L).coerceAtLeast(0L)
+            when {
+                secs < 60L -> "Updated just now"
+                secs < 3600L -> "Updated ${secs / 60L}m ago"
+                else -> "Updated ${secs / 3600L}h ago"
+            }
+        }
     }
 
     // Collect one-shot snackbar feedback with Undo support for Continue Watching removal
@@ -168,7 +292,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         }
     }
 
-    // Automatically navigate to Player when a new playback request is opened outside Player
+    // Automatically navigate to Player when a new playback request is opened
     LaunchedEffect(activePlayerRequest) {
         if (activePlayerRequest != null && currentRoute != Routes.PLAYER) {
             navController.navigate(Routes.PLAYER) {
@@ -184,6 +308,28 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                 showQuickPlayDialog = false
                 viewModel.playDirectOrMagnet(url, title)
             }
+        )
+    }
+
+    if (showAccountDialog) {
+        AccountTopBarDialog(
+            settings = uiState.settings,
+            liveChannelCount = uiState.liveChannels.size,
+            favoriteCount = favoriteChannels.size + favoriteCatalogItems.size,
+            downloadCount = uiState.downloads.size,
+            isSyncing = uiState.isSyncingExtension,
+            lastSyncedLabel = lastSyncedLabel,
+            onSaveProfileName = viewModel::setProfileName,
+            onAutoReloadChange = viewModel::setAutoReloadEnabled,
+            onReloadNow = { viewModel.syncAllEnabledSources(showFeedback = true) },
+            onOpenSettings = {
+                navController.navigate(Routes.SETTINGS) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            },
+            onDismiss = { showAccountDialog = false }
         )
     }
 
@@ -210,15 +356,29 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
-        val useRail = maxWidth >= 600.dp
+        val useRail = isTelevision || maxWidth >= 600.dp
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail && showNavigationChrome) {
                 NavigationRail(
                     containerColor = DeepSlate,
-                    contentColor = StarlightCyan
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    header = {
+                        IconButton(
+                            onClick = { showAccountDialog = true },
+                            modifier = Modifier
+                                .padding(top = 8.dp)
+                                .testTag("rail_account_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountCircle,
+                                contentDescription = "Account",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 ) {
-                    mainTabs.forEach { tab ->
+                    tvSideTabs.forEach { tab ->
                         val selected = currentRoute == tab.route
                         NavigationRailItem(
                             selected = selected,
@@ -236,10 +396,18 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     badgeCount = if (tab.route == Routes.DOWNLOADS) activeDownloadCount else 0
                                 )
                             },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, maxLines = 1) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
                             modifier = Modifier.testTag("nav_${tab.route}")
                         )
                     }
+                    Spacer(Modifier.weight(1f))
                 }
             }
 
@@ -259,7 +427,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             containerColor = DeepSlate.copy(alpha = 0.96f),
                             tonalElevation = 8.dp
                         ) {
-                            mainTabs.forEach { tab ->
+                            phoneBottomTabs.forEach { tab ->
                                 val selected = currentRoute == tab.route
                                 NavigationBarItem(
                                     selected = selected,
@@ -285,9 +453,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         )
                                     },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = StarlightCyan,
-                                        selectedTextColor = StarlightCyan,
-                                        indicatorColor = StarlightCyanContainer,
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                         unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     ),
@@ -310,24 +478,40 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                         composable(Routes.HOME) {
                             HomeScreen(
                                 uiState = uiState,
-                                heroMedia = viewModel.heroMedia,
-                                movies = viewModel.movies,
-                                webSeries = viewModel.webSeries,
-                                customItems = customDomainItems,
+                                catalogItems = customDomainItems,
                                 onSearchQueryChange = viewModel::setSearchQuery,
                                 onFilterChange = viewModel::setHomeFilter,
                                 onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
                                 onPlayRequest = { req -> viewModel.openPlayer(req) },
                                 onRemoveContinueWatching = viewModel::removeContinueWatching,
                                 onClearContinueWatching = viewModel::clearAllContinueWatching,
-                                onToggleWatchlist = viewModel::toggleWatchlist,
+                                onSyncAll = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onOpenQuickPlay = { showQuickPlayDialog = true },
                                 onOpenWebBridge = {
                                     viewModel.openWebBridge()
                                     navController.navigate(Routes.WEB_BRIDGE)
                                 },
+                                onOpenAccount = { showAccountDialog = true },
+                                onOpenVpn = {
+                                    val msg = VpnLauncher.launchOneTouchVpn(context, uiState.settings.preferredVpnPackage)
+                                    viewModel.emitFeedback(msg)
+                                },
                                 onGoToLiveTv = {
                                     navController.navigate(Routes.LIVE_TV) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onGoToKids = {
+                                    navController.navigate(Routes.KIDS) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onGoToExtensions = {
+                                    navController.navigate(Routes.EXPLORE) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                         launchSingleTop = true
                                         restoreState = true
@@ -346,14 +530,58 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                         composable(Routes.LIVE_TV) {
                             LiveTvScreen(
                                 channels = uiState.liveChannels,
+                                isSyncing = uiState.isSyncingExtension,
+                                onRefreshPlaylists = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onPlayChannel = { req -> viewModel.openPlayer(req) },
                                 onToggleFavorite = viewModel::toggleLiveChannelFavorite,
                                 onDeleteChannel = viewModel::deleteLiveChannel,
-                                onImportM3uUrl = { url, name ->
-                                    viewModel.addOrSyncExtension(url, ExtensionType.M3U_PLAYLIST, name.ifBlank { null })
+                                onImportM3uUrl = { url, name, catalogName ->
+                                    viewModel.addOrSyncExtension(
+                                        url = url,
+                                        type = ExtensionType.M3U_PLAYLIST,
+                                        customName = name.ifBlank { null },
+                                        catalogName = catalogName.ifBlank { null }
+                                    )
                                 },
-                                onImportM3uRaw = { raw, name ->
-                                    viewModel.importRawM3u(raw, name)
+                                onImportM3uRaw = { raw, name, catalogName ->
+                                    viewModel.importRawM3u(raw, name, catalogName)
+                                }
+                            )
+                        }
+
+                        composable(Routes.KIDS) {
+                            KidsScreen(
+                                kidsChannels = kidsChannels,
+                                kidsCatalogItems = kidsCatalogItems,
+                                isSyncing = uiState.isSyncingExtension,
+                                onRefresh = { viewModel.syncAllEnabledSources(showFeedback = true) },
+                                onOpenAccount = { showAccountDialog = true },
+                                onPlayChannel = { req -> viewModel.openPlayer(req) },
+                                onToggleFavorite = viewModel::toggleLiveChannelFavorite,
+                                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) }
+                            )
+                        }
+
+                        composable(Routes.FAVORITES) {
+                            FavoritesScreen(
+                                favoriteChannels = favoriteChannels,
+                                favoriteCatalogItems = favoriteCatalogItems,
+                                onPlayChannel = { req -> viewModel.openPlayer(req) },
+                                onToggleChannelFavorite = viewModel::toggleLiveChannelFavorite,
+                                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                                onOpenSettings = {
+                                    navController.navigate(Routes.SETTINGS) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onGoToLiveTv = {
+                                    navController.navigate(Routes.LIVE_TV) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
                             )
                         }
@@ -365,6 +593,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 torrentBridgeUrl = uiState.settings.torrentBridgeUrl,
                                 adBlockEnabled = uiState.settings.adBlockEnabled,
                                 onAddOrSyncExtension = viewModel::addOrSyncExtension,
+                                onSyncAll = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onToggleExtension = viewModel::setExtensionEnabled,
                                 onDeleteExtension = viewModel::deleteExtension,
                                 onOpenWebBridge = {
@@ -402,6 +631,18 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onSaveAndTestBridge = viewModel::testTorrentBridge,
                                 onDefaultSpeedChange = viewModel::setDefaultPlaybackSpeed,
                                 onAutoPlayNextChange = viewModel::setAutoPlayNext,
+                                onAutoReloadChange = viewModel::setAutoReloadEnabled,
+                                onAutoUpdateReposChange = viewModel::setAutoUpdateReposEnabled,
+                                onSyncNow = { viewModel.syncAllEnabledSources(showFeedback = true) },
+                                onThemePresetChange = viewModel::setThemePresetName,
+                                onDohEnabledChange = viewModel::setDohEnabled,
+                                onDohProviderChange = viewModel::setDohProviderUrl,
+                                onHttpsOnlyChange = viewModel::setHttpsOnlyLinks,
+                                onPreferredVpnChange = viewModel::setPreferredVpnPackage,
+                                onLaunchVpn = {
+                                    val msg = VpnLauncher.launchOneTouchVpn(context, uiState.settings.preferredVpnPackage)
+                                    viewModel.emitFeedback(msg)
+                                },
                                 onHwDecoderChange = viewModel::setPreferHardwareDecoder,
                                 onWifiOnlyChange = viewModel::setWifiOnlyDownloads,
                                 onClearContinueWatching = viewModel::clearAllContinueWatching
@@ -413,26 +654,39 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             arguments = listOf(navArgument("mediaId") { type = NavType.StringType })
                         ) { entry ->
                             val mediaId = entry.arguments?.getString("mediaId").orEmpty()
-                            val media = viewModel.findMedia(mediaId) ?: viewModel.heroMedia
-                            val cwEntry = uiState.continueWatching.firstOrNull { it.mediaId == media.id }
-                            DetailScreen(
-                                item = media,
-                                isSaved = uiState.watchlistIds.contains(media.id),
-                                resumePositionMs = cwEntry?.positionMs ?: 0L,
-                                onBack = { navController.popBackStack() },
-                                onToggleWatchlist = { viewModel.toggleWatchlist(media.id) },
-                                onPlayRequest = { req -> viewModel.openPlayer(req) },
-                                onDownloadSource = { title, subtitle, source ->
-                                    viewModel.startDownload(
-                                        mediaId = media.id,
-                                        title = title,
-                                        subtitle = subtitle,
-                                        url = source.url,
-                                        artworkRes = media.backdropRes ?: media.posterRes,
-                                        artworkUrl = media.backdropUrl ?: media.posterUrl
-                                    )
-                                }
-                            )
+                            val media = viewModel.findMedia(mediaId)
+                            if (media == null) {
+                                LaunchedEffect(Unit) { navController.popBackStack() }
+                            } else {
+                                val cwEntry = uiState.continueWatching.firstOrNull { it.mediaId == media.id }
+                                DetailScreen(
+                                    item = media,
+                                    isSaved = uiState.watchlistIds.contains(media.id),
+                                    resumePositionMs = cwEntry?.positionMs ?: 0L,
+                                    resolvedAddonStreams = resolvedAddonStreams,
+                                    isResolvingStreams = isResolvingStreams,
+                                    onLoadAddonStreams = viewModel::loadStreamsForItem,
+                                    onBack = {
+                                        viewModel.clearResolvedStreams()
+                                        navController.popBackStack()
+                                    },
+                                    onToggleWatchlist = { viewModel.toggleWatchlist(media.id) },
+                                    onPlayRequest = { req -> viewModel.openPlayer(req) },
+                                    onPlayMagnetOrUrl = { url, title ->
+                                        viewModel.playDirectOrMagnet(url, title)
+                                    },
+                                    onDownloadSource = { title, subtitle, source ->
+                                        viewModel.startDownload(
+                                            mediaId = media.id,
+                                            title = title,
+                                            subtitle = subtitle,
+                                            url = source.url,
+                                            artworkRes = media.backdropRes ?: media.posterRes,
+                                            artworkUrl = media.backdropUrl ?: media.posterUrl
+                                        )
+                                    }
+                                )
+                            }
                         }
 
                         composable(Routes.WEB_BRIDGE) {
@@ -481,7 +735,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
 
 @Composable
 private fun TabIconWithBadge(
-    tab: BottomNavTab,
+    tab: NavTabItem,
     selected: Boolean,
     badgeCount: Int
 ) {
@@ -490,7 +744,7 @@ private fun TabIconWithBadge(
         BadgedBox(
             badge = {
                 Badge(
-                    containerColor = StarlightCyan,
+                    containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = Color.Black
                 ) {
                     Text("$badgeCount")

@@ -27,11 +27,7 @@ class DownloadEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client get() = NetStarHttpClient.sharedClient
 
     private val downloadsDir: File
         get() = File(context.filesDir, "downloads").apply {
@@ -82,8 +78,9 @@ class DownloadEngine(
         val job = scope.launch {
             dao.upsertDownload(initialEntity)
             try {
+                val safeUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(sourceUrl)
                 val request = Request.Builder()
-                    .url(sourceUrl)
+                    .url(safeUrl)
                     .header("User-Agent", "NetStar/1.0 (Android)")
                     .build()
 

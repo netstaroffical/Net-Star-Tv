@@ -28,12 +28,15 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -57,14 +60,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.LiveChannelEntity
-import com.example.data.model.ExtensionType
 import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
+import com.example.data.seed.SeedCatalog
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.NetStarArtwork
+import com.example.ui.components.tvFocusable
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StarlightCyan
@@ -72,19 +76,24 @@ import com.example.ui.theme.StarlightCyan
 @Composable
 fun LiveTvScreen(
     channels: List<LiveChannelEntity>,
+    isSyncing: Boolean,
+    onRefreshPlaylists: () -> Unit,
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleFavorite: (LiveChannelEntity) -> Unit,
     onDeleteChannel: (LiveChannelEntity) -> Unit,
-    onImportM3uUrl: (url: String, name: String) -> Unit,
-    onImportM3uRaw: (rawText: String, name: String) -> Unit
+    onImportM3uUrl: (url: String, name: String, catalogName: String) -> Unit,
+    onImportM3uRaw: (rawText: String, name: String, catalogName: String) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
     var showImportDialog by remember { mutableStateOf(false) }
 
     val categories = remember(channels) {
-        val unique = channels.map { it.category }.distinct().sorted()
-        listOf("All", "Favorites") + unique
+        val extra = channels.map { it.catalogName }
+            .filter { it.isNotBlank() && it !in SeedCatalog.defaultLiveTvCategories }
+            .distinct()
+            .sorted()
+        listOf("All", "Favorites") + SeedCatalog.defaultLiveTvCategories + extra
     }
 
     val filteredChannels = remember(channels, searchQuery, selectedCategory) {
@@ -93,11 +102,12 @@ fun LiveTvScreen(
             val matchCat = when (selectedCategory) {
                 "All" -> true
                 "Favorites" -> ch.isFavorite
-                else -> ch.category.equals(selectedCategory, ignoreCase = true)
+                else -> ch.catalogName.equals(selectedCategory, ignoreCase = true)
             }
             val matchQuery = q.isEmpty() ||
                 ch.name.lowercase().contains(q) ||
                 ch.category.lowercase().contains(q) ||
+                ch.catalogName.lowercase().contains(q) ||
                 ch.sourcePlaylist.lowercase().contains(q)
             matchCat && matchQuery
         }
@@ -106,12 +116,12 @@ fun LiveTvScreen(
     if (showImportDialog) {
         ImportM3uDialog(
             onDismiss = { showImportDialog = false },
-            onImportUrl = { url, name ->
-                onImportM3uUrl(url, name)
+            onImportUrl = { url, name, catalogName ->
+                onImportM3uUrl(url, name, catalogName)
                 showImportDialog = false
             },
-            onImportRaw = { raw, name ->
-                onImportM3uRaw(raw, name)
+            onImportRaw = { raw, name, catalogName ->
+                onImportM3uRaw(raw, name, catalogName)
                 showImportDialog = false
             }
         )
@@ -158,14 +168,34 @@ fun LiveTvScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LivePulseBadge()
-                        Button(
-                            onClick = { showImportDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("import_m3u_button")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Import M3U")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRefreshPlaylists,
+                                modifier = Modifier.testTag("live_refresh_button")
+                            ) {
+                                if (isSyncing) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = StarlightCyan,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Refresh M3U playlists",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { showImportDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("import_m3u_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Import M3U")
+                            }
                         }
                     }
                     Column {
@@ -175,7 +205,7 @@ fun LiveTvScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "${channels.size} active channels · HLS, DASH & RTSP ready",
+                            text = "${channels.size} channels · Tamil, Malayalam, Kids & Others",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -184,11 +214,22 @@ fun LiveTvScreen(
             }
         }
 
+        if (isSyncing) {
+            item(key = "live_syncing") {
+                LinearProgressIndicator(
+                    color = StarlightCyan,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                )
+            }
+        }
+
         item(key = "live_search") {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search live channels or playlists...") },
+                placeholder = { Text("Search Tamil, Malayalam, Kids, or custom channels...") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -205,10 +246,16 @@ fun LiveTvScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(categories) { category ->
+                    val count = when (category) {
+                        "All" -> channels.size
+                        "Favorites" -> channels.count { it.isFavorite }
+                        else -> channels.count { it.catalogName.equals(category, ignoreCase = true) }
+                    }
                     FilterChip(
                         selected = selectedCategory == category,
                         onClick = { selectedCategory = category },
-                        label = { Text(category) }
+                        label = { Text("$category ($count)") },
+                        modifier = Modifier.testTag("live_cat_$category")
                     )
                 }
             }
@@ -218,10 +265,11 @@ fun LiveTvScreen(
             item(key = "live_empty") {
                 EmptyStatePanel(
                     icon = Icons.Filled.LiveTv,
-                    title = "No matching channels",
-                    subtitle = "Import an M3U/M3U8 playlist URL or clear your filter to see all live streams.",
-                    actionLabel = "Import M3U",
-                    onAction = { showImportDialog = true }
+                    title = if (isSyncing) "Loading Live TV playlists..." else "No channels in $selectedCategory",
+                    subtitle = if (isSyncing) "Fetching Tamil, Malayalam & Kids M3U channels from iptv-org."
+                    else "Tap Refresh to sync default playlists or import your own M3U/M3U8 URL.",
+                    actionLabel = if (isSyncing) null else "Refresh Playlists",
+                    onAction = if (isSyncing) null else onRefreshPlaylists
                 )
             }
         } else {
@@ -233,7 +281,7 @@ fun LiveTvScreen(
                             PlayerLaunchRequest(
                                 mediaId = channel.id,
                                 title = channel.name,
-                                subtitle = "LIVE · ${channel.category} (${channel.quality})",
+                                subtitle = "LIVE · ${channel.catalogName} (${channel.quality})",
                                 streamUrl = channel.streamUrl,
                                 format = StreamFormat.detect(channel.streamUrl),
                                 isLive = true,
@@ -244,9 +292,7 @@ fun LiveTvScreen(
                         )
                     },
                     onToggleFavorite = { onToggleFavorite(channel) },
-                    onDelete = if (channel.sourcePlaylist != "Built-in") {
-                        { onDeleteChannel(channel) }
-                    } else null,
+                    onDelete = { onDeleteChannel(channel) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                 )
             }
@@ -269,6 +315,7 @@ private fun LiveChannelRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .tvFocusable(shape = RoundedCornerShape(16.dp))
             .clickable(onClick = onPlay)
             .testTag("live_channel_${channel.id}")
     ) {
@@ -316,14 +363,8 @@ private fun LiveChannelRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     LivePulseBadge()
+                    FormatBadge(text = channel.catalogName)
                     FormatBadge(text = channel.quality)
-                    Text(
-                        text = channel.category,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
             IconButton(onClick = onToggleFavorite) {
@@ -364,11 +405,12 @@ private fun LiveChannelRow(
 @Composable
 private fun ImportM3uDialog(
     onDismiss: () -> Unit,
-    onImportUrl: (url: String, name: String) -> Unit,
-    onImportRaw: (raw: String, name: String) -> Unit
+    onImportUrl: (url: String, name: String, catalogName: String) -> Unit,
+    onImportRaw: (raw: String, name: String, catalogName: String) -> Unit
 ) {
     var tabIndex by remember { mutableIntStateOf(0) }
     var name by remember { mutableStateOf("") }
+    var catalogName by remember { mutableStateOf("Others") }
     var url by remember { mutableStateOf("") }
     var rawText by remember { mutableStateOf("") }
 
@@ -376,7 +418,7 @@ private fun ImportM3uDialog(
         onDismissRequest = onDismiss,
         title = { Text("Import IPTV / M3U Playlist") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TabRow(selectedTabIndex = tabIndex) {
                     Tab(
                         selected = tabIndex == 0,
@@ -396,12 +438,19 @@ private fun ImportM3uDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = catalogName,
+                    onValueChange = { catalogName = it },
+                    label = { Text("Catalog Name (e.g. Tamil, Sports, Others)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 if (tabIndex == 0) {
                     OutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         label = { Text("M3U / M3U8 URL") },
-                        placeholder = { Text("https://example.com/playlist.m3u") },
+                        placeholder = { Text("https://iptv-org.github.io/iptv/languages/tam.m3u") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -421,8 +470,8 @@ private fun ImportM3uDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (tabIndex == 0) onImportUrl(url.trim(), name.trim())
-                    else onImportRaw(rawText, name.trim())
+                    if (tabIndex == 0) onImportUrl(url.trim(), name.trim(), catalogName.trim())
+                    else onImportRaw(rawText, name.trim(), catalogName.trim())
                 },
                 enabled = if (tabIndex == 0) url.isNotBlank() else rawText.isNotBlank()
             ) {

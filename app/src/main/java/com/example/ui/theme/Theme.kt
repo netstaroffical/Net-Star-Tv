@@ -7,16 +7,17 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.data.model.NetStarThemePreset
 
-private val NetStarDarkColorScheme = darkColorScheme(
-    primary = StarlightCyan,
+private fun buildNetStarColorScheme(preset: NetStarThemePreset) = darkColorScheme(
+    primary = Color(preset.primaryHex),
     onPrimary = SubtleInk,
-    primaryContainer = StarlightCyanContainer,
-    onPrimaryContainer = StarlightCyan,
-    secondary = StellarViolet,
+    primaryContainer = Color(preset.containerHex),
+    onPrimaryContainer = Color(preset.primaryHex),
+    secondary = Color(preset.secondaryHex),
     onSecondary = DeepVioletInk,
     secondaryContainer = StellarVioletContainer,
-    onSecondaryContainer = StellarViolet,
+    onSecondaryContainer = Color(preset.secondaryHex),
     tertiary = AmberGold,
     onTertiary = SubtleInk,
     background = ObsidianBlack,
@@ -48,10 +49,11 @@ private val NetStarShapes = Shapes(
 
 @Composable
 fun NetStarTheme(
+    preset: NetStarThemePreset = NetStarThemePreset.STARLIGHT_CYAN,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = NetStarDarkColorScheme,
+        colorScheme = buildNetStarColorScheme(preset),
         typography = NetStarTypography,
         shapes = NetStarShapes,
         content = content

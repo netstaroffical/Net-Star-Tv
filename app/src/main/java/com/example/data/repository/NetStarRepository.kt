@@ -20,8 +20,10 @@ import com.example.data.network.ExtensionManifestFetcher
 import com.example.data.network.M3uParser
 import com.example.data.seed.SeedCatalog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -42,27 +44,105 @@ class NetStarRepository(context: Context) {
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        if (dao.countLiveChannels() == 0) {
-            dao.upsertLiveChannels(SeedCatalog.seedLiveChannels())
-        }
-        if (dao.countExtensions() == 0) {
-            dao.upsertExtensions(SeedCatalog.seedExtensions())
-            // Seed initial Continue Watching items once on first install so users can immediately test Resume & One-Touch Remove
-            if (dao.observeContinueWatching().first().isEmpty()) {
-                SeedCatalog.seedInitialContinueWatching().forEach {
-                    dao.upsertContinueWatching(it)
-                }
+        // Purge any legacy hardcoded packs if upgrading from v1
+        dao.deleteExtension("ext_builtin_open_cinema")
+        dao.deleteExtension("ext_builtin_iptv_starter")
+        dao.deleteLegacyBuiltinChannels()
+
+        SeedCatalog.seedExtensions().forEach { ext ->
+            if (dao.countExtensionById(ext.id) == 0) {
+                dao.upsertExtension(ext)
             }
         }
     }
 
-    fun getCatalogMedia(): List<MediaItem> = SeedCatalog.allCatalogItems
-    fun getMovies(): List<MediaItem> = SeedCatalog.movies
-    fun getWebSeries(): List<MediaItem> = SeedCatalog.webSeries
-    fun getHeroMedia(): MediaItem = SeedCatalog.featuredHero
+    /**
+     * Auto-fetch live catalogs from enabled Stremio addons, channels from enabled M3U playlists,
+     * and auto-update/check health of enabled repos and HTTP bridges.
+     */
+    suspend fun syncAllEnabledSources(includeBridges: Boolean = true): String = withContext(Dispatchers.IO) {
+        val enabled = dao.getEnabledExtensions()
+        val favChannelIds = dao.getFavoriteLiveChannelIds().toSet()
+        var syncedPlaylists = 0
+        var syncedAddons = 0
+        var checkedBridges = 0
 
-    fun findMediaById(id: String): MediaItem? {
-        return SeedCatalog.allCatalogItems.firstOrNull { it.id == id }
+        coroutineScope {
+            val jobs = enabled.filter { ext ->
+                ext.typeName == ExtensionType.M3U_PLAYLIST.name ||
+                    ext.typeName == ExtensionType.STREMIO_ADDON.name ||
+                    (includeBridges && (ext.typeName == ExtensionType.CLOUDSTREAM_REPO.name || ext.typeName == ExtensionType.TORRENT_BRIDGE.name || ext.typeName == ExtensionType.WEB_PROVIDER.name))
+            }.filter { ext ->
+                ext.endpointUrl.startsWith("http://", true) || ext.endpointUrl.startsWith("https://", true)
+            }.map { ext ->
+                async {
+                    val type = runCatching { ExtensionType.valueOf(ext.typeName) }
+                        .getOrDefault(ExtensionType.STREMIO_ADDON)
+                    if (type == ExtensionType.TORRENT_BRIDGE) {
+                        fetcher.pingBridge(ext.endpointUrl)
+                            .onSuccess { msg ->
+                                dao.upsertExtension(
+                                    ext.copy(
+                                        lastSyncedAt = System.currentTimeMillis(),
+                                        statusMessage = "Online · $msg"
+                                    )
+                                )
+                                checkedBridges++
+                            }
+                            .onFailure {
+                                dao.upsertExtension(
+                                    ext.copy(statusMessage = "Offline (start TorrServer or update URL)")
+                                )
+                            }
+                    } else {
+                        fetcher.fetchAndParse(
+                            rawUrl = ext.endpointUrl,
+                            preferredType = type,
+                            customName = ext.name,
+                            catalogName = ext.catalogName.ifBlank { null },
+                            favoriteChannelIds = favChannelIds,
+                            existingExtensionId = ext.id
+                        ).onSuccess { sync ->
+                            dao.upsertExtension(sync.extension)
+                            if (sync.liveChannels.isNotEmpty()) {
+                                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
+                                dao.upsertLiveChannels(sync.liveChannels)
+                                syncedPlaylists++
+                            }
+                            if (sync.catalogItems.isNotEmpty()) {
+                                dao.deleteAddonCatalogByProvider(sync.extension.name)
+                                dao.upsertCustomMediaList(sync.catalogItems)
+                                syncedAddons++
+                            }
+                        }.onFailure { err ->
+                            dao.upsertExtension(
+                                ext.copy(statusMessage = "Sync failed: ${err.message?.take(48) ?: "Network error"}")
+                            )
+                        }
+                    }
+                }
+            }
+            jobs.awaitAll()
+        }
+
+        buildString {
+            append("Updated ")
+            append(syncedPlaylists)
+            append(" M3U, ")
+            append(syncedAddons)
+            append(" catalog")
+            if (syncedAddons != 1) append("s")
+            if (checkedBridges > 0) {
+                append(", ")
+                append(checkedBridges)
+                append(" bridge")
+            }
+        }
+    }
+
+    suspend fun resolveStremioStreams(stremioType: String, stremioId: String): List<StreamSource> {
+        val enabled = dao.getEnabledExtensions()
+        return fetcher.resolveStremioStreams(enabled, stremioType, stremioId)
     }
 
     suspend fun saveContinueWatching(entry: ContinueWatchingEntity) {
@@ -94,8 +174,20 @@ class NetStarRepository(context: Context) {
         dao.setLiveChannelFavorite(id, isFavorite)
     }
 
-    suspend fun importRawM3u(rawText: String, playlistName: String): Result<Int> = withContext(Dispatchers.IO) {
-        val channels = M3uParser.parse(rawText, sourcePlaylist = playlistName.ifBlank { "Custom M3U" })
+    suspend fun importRawM3u(
+        rawText: String,
+        playlistName: String,
+        catalogName: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val favIds = dao.getFavoriteLiveChannelIds().toSet()
+        val resolvedName = playlistName.ifBlank { "Custom M3U" }
+        val resolvedCatalog = catalogName.ifBlank { M3uParser.normalizeCatalogBucket(resolvedName, resolvedName) }
+        val channels = M3uParser.parse(
+            rawContent = rawText,
+            sourcePlaylist = resolvedName,
+            catalogName = resolvedCatalog,
+            favoriteIds = favIds
+        )
         if (channels.isEmpty()) {
             Result.failure(IllegalArgumentException("No valid stream URLs found in M3U content"))
         } else {
@@ -111,15 +203,25 @@ class NetStarRepository(context: Context) {
     suspend fun addOrSyncExtension(
         url: String,
         type: ExtensionType,
-        customName: String?
+        customName: String?,
+        catalogName: String? = null
     ): Result<String> {
-        val result = fetcher.fetchAndParse(url, type, customName)
+        val favIds = dao.getFavoriteLiveChannelIds().toSet()
+        val result = fetcher.fetchAndParse(
+            rawUrl = url,
+            preferredType = type,
+            customName = customName,
+            catalogName = catalogName,
+            favoriteChannelIds = favIds
+        )
         return result.map { sync ->
             dao.upsertExtension(sync.extension)
             if (sync.liveChannels.isNotEmpty()) {
+                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
                 dao.upsertLiveChannels(sync.liveChannels)
             }
             if (sync.catalogItems.isNotEmpty()) {
+                dao.deleteAddonCatalogByProvider(sync.extension.name)
                 dao.upsertCustomMediaList(sync.catalogItems)
             }
             sync.message
@@ -140,7 +242,8 @@ class NetStarRepository(context: Context) {
         title: String,
         url: String,
         subtitle: String = "Direct Link",
-        provider: String = "Quick Play"
+        provider: String = "Quick Play",
+        catalogName: String = "Custom Streams"
     ) {
         val entity = CustomMediaEntity(
             id = "cm_${url.hashCode().toUInt().toString(16)}",
@@ -150,6 +253,7 @@ class NetStarRepository(context: Context) {
             streamUrl = url.trim(),
             formatName = StreamFormat.detect(url).name,
             mediaTypeName = if (url.trim().startsWith("magnet:", true)) MediaType.TORRENT.name else MediaType.WEB_STREAM.name,
+            catalogName = catalogName,
             providerName = provider
         )
         dao.upsertCustomMedia(entity)
@@ -162,20 +266,8 @@ class NetStarRepository(context: Context) {
     fun customMediaToDomain(entity: CustomMediaEntity): MediaItem {
         val format = runCatching { StreamFormat.valueOf(entity.formatName) }.getOrDefault(StreamFormat.AUTO)
         val mediaType = runCatching { MediaType.valueOf(entity.mediaTypeName) }.getOrDefault(MediaType.WEB_STREAM)
-        return MediaItem(
-            id = entity.id,
-            title = entity.title,
-            subtitle = entity.subtitle,
-            description = entity.description,
-            type = mediaType,
-            year = format.badge,
-            rating = "EXT",
-            durationLabel = entity.providerName,
-            genres = listOf(format.badge, entity.providerName),
-            qualityBadge = format.badge,
-            posterUrl = entity.posterUrl,
-            providerName = entity.providerName,
-            sources = listOf(
+        val initialSources = if (entity.streamUrl.isNotBlank()) {
+            listOf(
                 StreamSource(
                     id = "${entity.id}_src",
                     label = "${format.badge} Source",
@@ -185,6 +277,30 @@ class NetStarRepository(context: Context) {
                     provider = entity.providerName
                 )
             )
+        } else emptyList()
+
+        return MediaItem(
+            id = entity.id,
+            title = entity.title,
+            subtitle = entity.subtitle,
+            description = entity.description,
+            type = mediaType,
+            year = entity.year.ifBlank { format.badge },
+            rating = entity.rating.ifBlank { "EXT" },
+            durationLabel = entity.catalogName.ifBlank { entity.providerName },
+            genres = listOfNotNull(
+                entity.catalogName.takeIf { it.isNotBlank() },
+                entity.providerName.takeIf { it.isNotBlank() }
+            ).distinct(),
+            qualityBadge = if (entity.streamUrl.isNotBlank()) format.badge else "ADDON",
+            posterUrl = entity.posterUrl,
+            backdropUrl = entity.backdropUrl ?: entity.posterUrl,
+            providerName = entity.providerName,
+            catalogName = entity.catalogName.ifBlank { entity.providerName },
+            addonBaseUrl = entity.addonBaseUrl,
+            stremioType = entity.stremioType,
+            stremioId = entity.stremioId,
+            sources = initialSources
         )
     }
 

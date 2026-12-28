@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
@@ -60,6 +61,8 @@ import com.example.data.local.ExtensionEntity
 import com.example.data.model.ExtensionType
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.tvFocusable
+import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.StarlightCyan
@@ -72,7 +75,8 @@ fun ExploreScreen(
     isSyncing: Boolean,
     torrentBridgeUrl: String,
     adBlockEnabled: Boolean,
-    onAddOrSyncExtension: (url: String, type: ExtensionType, customName: String?) -> Unit,
+    onAddOrSyncExtension: (url: String, type: ExtensionType, customName: String?, catalogName: String?) -> Unit,
+    onSyncAll: () -> Unit,
     onToggleExtension: (id: String, enabled: Boolean) -> Unit,
     onDeleteExtension: (id: String) -> Unit,
     onOpenWebBridge: () -> Unit,
@@ -84,8 +88,8 @@ fun ExploreScreen(
     if (showAddDialog) {
         AddExtensionDialog(
             onDismiss = { showAddDialog = false },
-            onSubmit = { url, type, name ->
-                onAddOrSyncExtension(url, type, name)
+            onSubmit = { url, type, name, catalogName ->
+                onAddOrSyncExtension(url, type, name, catalogName)
                 showAddDialog = false
             }
         )
@@ -111,32 +115,37 @@ fun ExploreScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Extensions & Bridges",
+                            text = "Addons & Bridges",
                             style = MaterialTheme.typography.displaySmall,
                             color = Color.White
                         )
                         Text(
-                            text = "CloudStream repos, Stremio addons, M3U & Torrent bridges",
+                            text = "Stremio addons, M3U playlists & Torrent HTTP bridge",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(
-                        onClick = { showAddDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("add_extension_button")
-                    ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = ObsidianBlack,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onSyncAll) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = StarlightCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Sync all enabled addons", tint = Color.White)
+                            }
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add")
+                        Button(
+                            onClick = { showAddDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("add_extension_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add")
+                        }
                     }
                 }
             }
@@ -157,6 +166,7 @@ fun ExploreScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
+                        .tvFocusable(shape = RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenWebBridge)
                         .testTag("open_web_extractor_card")
                 ) {
@@ -173,7 +183,7 @@ fun ExploreScreen(
                         Spacer(Modifier.height(10.dp))
                         Text("Web Bridge", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Browse sites with Ad-Block & detect video streams.",
+                            text = "Browse sites with Ad-Block & capture video streams.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
@@ -202,6 +212,7 @@ fun ExploreScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
+                        .tvFocusable(shape = RoundedCornerShape(18.dp), focusedBorderColor = StellarViolet)
                         .clickable(onClick = onOpenQuickPlay)
                         .testTag("open_torrent_bridge_card")
                 ) {
@@ -236,6 +247,31 @@ fun ExploreScreen(
             }
         }
 
+        // Security note on .cs3 dynamic bytecode loading
+        item(key = "cs3_policy_note") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.3f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.Info, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Note: External .cs3 plugin bytecode (DexClassLoader) is not executed at runtime per Android & Google Play security policy. Use Stremio JSON addons, M3U playlists, TorrServer bridge, or Web Bridge.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // Torrent Bridge Health Bar
         item(key = "bridge_ping") {
             Surface(
@@ -244,7 +280,7 @@ fun ExploreScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -274,9 +310,9 @@ fun ExploreScreen(
         // Installed Extensions List
         item(key = "installed_header") {
             SectionHeader(
-                title = "Installed Extensions (${extensions.size})",
-                subtitle = "Toggle, sync manifests, or remove custom sources",
-                modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                title = "Installed Sources (${extensions.size})",
+                subtitle = "Enabled Stremio addons & M3U playlists auto-sync on launch",
+                modifier = Modifier.padding(top = 18.dp, bottom = 10.dp)
             )
         }
 
@@ -286,8 +322,8 @@ fun ExploreScreen(
                 extension = ext,
                 typeLabel = extType.label,
                 onToggle = { enabled -> onToggleExtension(ext.id, enabled) },
-                onSync = if (!ext.endpointUrl.startsWith("builtin://")) {
-                    { onAddOrSyncExtension(ext.endpointUrl, extType, ext.name) }
+                onSync = if (ext.endpointUrl.startsWith("http")) {
+                    { onAddOrSyncExtension(ext.endpointUrl, extType, ext.name, ext.catalogName.ifBlank { null }) }
                 } else null,
                 onDelete = if (!ext.id.startsWith("ext_builtin_")) {
                     { onDeleteExtension(ext.id) }
@@ -336,7 +372,9 @@ private fun ExtensionRowCard(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFocusable(shape = RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -366,11 +404,9 @@ private fun ExtensionRowCard(
                         modifier = Modifier.padding(top = 2.dp)
                     ) {
                         FormatBadge(text = typeLabel, contentColor = StellarViolet)
-                        Text(
-                            text = "v${extension.version}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (extension.catalogName.isNotBlank()) {
+                            FormatBadge(text = extension.catalogName, contentColor = StarlightCyan)
+                        }
                     }
                 }
                 Switch(
@@ -431,19 +467,20 @@ private fun ExtensionRowCard(
 @Composable
 private fun AddExtensionDialog(
     onDismiss: () -> Unit,
-    onSubmit: (url: String, type: ExtensionType, customName: String?) -> Unit
+    onSubmit: (url: String, type: ExtensionType, customName: String?, catalogName: String?) -> Unit
 ) {
     var selectedType by remember { mutableStateOf(ExtensionType.STREMIO_ADDON) }
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
+    var catalogName by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Extension or Bridge") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Paste a Stremio addon manifest.json, CloudStream repo JSON, M3U playlist URL, or HTTP bridge endpoint.",
+                    text = "Paste a Stremio addon manifest.json URL, M3U playlist URL, JSON feed, or HTTP bridge endpoint.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -462,7 +499,7 @@ private fun AddExtensionDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Manifest / Repo / Playlist URL") },
+                    label = { Text("Manifest / Playlist URL") },
                     placeholder = { Text("https://.../manifest.json") },
                     singleLine = true,
                     modifier = Modifier
@@ -476,11 +513,25 @@ private fun AddExtensionDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = catalogName,
+                    onValueChange = { catalogName = it },
+                    label = { Text("Catalog Name (optional, e.g. Tamil)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(url.trim(), selectedType, name.trim().ifBlank { null }) },
+                onClick = {
+                    onSubmit(
+                        url.trim(),
+                        selectedType,
+                        name.trim().ifBlank { null },
+                        catalogName.trim().ifBlank { null }
+                    )
+                },
                 enabled = url.isNotBlank(),
                 modifier = Modifier.testTag("extension_submit_button")
             ) {
