@@ -13,8 +13,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
 import com.example.data.model.DohProviderOption
 import com.example.data.model.NetStarThemePreset
+import com.example.data.model.UserProfile
+import com.example.data.model.VideoPlayerEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 private val Context.netStarDataStore: DataStore<Preferences> by preferencesDataStore(name = "netstar_settings")
 
@@ -41,9 +47,18 @@ class SettingsDataStore(private val context: Context) {
         val HTTPS_ONLY_LINKS = booleanPreferencesKey("https_only_links")
         val PREFERRED_VPN_PACKAGE = stringPreferencesKey("preferred_vpn_package")
         val THEME_PRESET_NAME = stringPreferencesKey("theme_preset_name")
+        val PREFERRED_PLAYER_ENGINE = stringPreferencesKey("preferred_player_engine")
+        val DEFAULT_AUDIO_BOOST = stringPreferencesKey("default_audio_boost_percent")
+        val PROFILES_JSON = stringPreferencesKey("profiles_json")
+        val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
     }
 
     val settingsFlow: Flow<AppSettings> = context.netStarDataStore.data.map { prefs ->
+        val legacyName = prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer"
+        val profiles = parseProfiles(prefs[Keys.PROFILES_JSON], legacyName)
+        val activeId = prefs[Keys.ACTIVE_PROFILE_ID]?.takeIf { id -> profiles.any { it.id == id } }
+            ?: profiles.first().id
+        val activeName = profiles.firstOrNull { it.id == activeId }?.name ?: legacyName
         AppSettings(
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             blockTrackers = prefs[Keys.BLOCK_TRACKERS] ?: true,
@@ -57,14 +72,18 @@ class SettingsDataStore(private val context: Context) {
             preferHardwareDecoder = prefs[Keys.PREFER_HW_DECODER] ?: true,
             wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
             webBridgeHomeUrl = prefs[Keys.WEB_BRIDGE_HOME_URL] ?: "https://peach.blender.org/download/",
-            profileName = prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer",
+            profileName = activeName,
             autoReloadEnabled = prefs[Keys.AUTO_RELOAD_ENABLED] ?: true,
             autoUpdateReposEnabled = prefs[Keys.AUTO_UPDATE_REPOS_ENABLED] ?: true,
             dohEnabled = prefs[Keys.DOH_ENABLED] ?: false,
             dohProviderUrl = prefs[Keys.DOH_PROVIDER_URL] ?: DohProviderOption.CLOUDFLARE.endpoint,
             httpsOnlyLinks = prefs[Keys.HTTPS_ONLY_LINKS] ?: true,
             preferredVpnPackage = prefs[Keys.PREFERRED_VPN_PACKAGE] ?: "ch.protonvpn.android",
-            themePresetName = prefs[Keys.THEME_PRESET_NAME] ?: NetStarThemePreset.STARLIGHT_CYAN.name
+            themePresetName = prefs[Keys.THEME_PRESET_NAME] ?: NetStarThemePreset.STARLIGHT_CYAN.name,
+            preferredPlayerEngineName = prefs[Keys.PREFERRED_PLAYER_ENGINE] ?: VideoPlayerEngine.AUTO.name,
+            defaultAudioBoostPercent = prefs[Keys.DEFAULT_AUDIO_BOOST]?.toIntOrNull()?.coerceIn(100, 200) ?: 100,
+            profiles = profiles,
+            activeProfileId = activeId
         )
     }
 
@@ -171,5 +190,119 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setThemePresetName(name: String) {
         context.netStarDataStore.edit { it[Keys.THEME_PRESET_NAME] = name }
+    }
+
+    suspend fun setPreferredPlayerEngine(engine: VideoPlayerEngine) {
+        context.netStarDataStore.edit { it[Keys.PREFERRED_PLAYER_ENGINE] = engine.name }
+    }
+
+    suspend fun setDefaultAudioBoostPercent(percent: Int) {
+        context.netStarDataStore.edit { it[Keys.DEFAULT_AUDIO_BOOST] = percent.coerceIn(100, 200).toString() }
+    }
+
+    suspend fun selectProfile(profileId: String) {
+        context.netStarDataStore.edit { prefs ->
+            val profiles = parseProfiles(prefs[Keys.PROFILES_JSON], prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer")
+            val match = profiles.firstOrNull { it.id == profileId } ?: return@edit
+            prefs[Keys.ACTIVE_PROFILE_ID] = match.id
+            prefs[Keys.PROFILE_NAME] = match.name
+        }
+    }
+
+    suspend fun addProfile(name: String, avatarPath: String? = null): UserProfile {
+        val cleanName = name.trim().ifBlank { "Profile" }
+        val newProfile = UserProfile(
+            id = "pf_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            avatarPath = avatarPath
+        )
+        context.netStarDataStore.edit { prefs ->
+            val profiles = parseProfiles(prefs[Keys.PROFILES_JSON], prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer").toMutableList()
+            profiles.add(newProfile)
+            prefs[Keys.PROFILES_JSON] = encodeProfiles(profiles)
+            prefs[Keys.ACTIVE_PROFILE_ID] = newProfile.id
+            prefs[Keys.PROFILE_NAME] = newProfile.name
+        }
+        return newProfile
+    }
+
+    suspend fun updateProfile(profileId: String, newName: String) {
+        val clean = newName.trim().ifBlank { "Net Star Viewer" }
+        context.netStarDataStore.edit { prefs ->
+            val profiles = parseProfiles(prefs[Keys.PROFILES_JSON], prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer").map {
+                if (it.id == profileId) it.copy(name = clean) else it
+            }
+            prefs[Keys.PROFILES_JSON] = encodeProfiles(profiles)
+            if (prefs[Keys.ACTIVE_PROFILE_ID] == profileId) {
+                prefs[Keys.PROFILE_NAME] = clean
+            }
+        }
+    }
+
+    suspend fun updateProfileAvatar(profileId: String, avatarPath: String?) {
+        context.netStarDataStore.edit { prefs ->
+            val profiles = parseProfiles(prefs[Keys.PROFILES_JSON], prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer").map {
+                if (it.id == profileId) {
+                    if (avatarPath == null && !it.avatarPath.isNullOrBlank()) {
+                        runCatching { File(it.avatarPath).delete() }
+                    }
+                    it.copy(avatarPath = avatarPath)
+                } else it
+            }
+            prefs[Keys.PROFILES_JSON] = encodeProfiles(profiles)
+        }
+    }
+
+    suspend fun deleteProfile(profileId: String): Boolean {
+        var deleted = false
+        context.netStarDataStore.edit { prefs ->
+            val current = parseProfiles(prefs[Keys.PROFILES_JSON], prefs[Keys.PROFILE_NAME] ?: "Net Star Viewer")
+            if (current.size <= 1) return@edit
+            val target = current.firstOrNull { it.id == profileId } ?: return@edit
+            if (!target.avatarPath.isNullOrBlank()) {
+                runCatching { File(target.avatarPath).delete() }
+            }
+            val remaining = current.filterNot { it.id == profileId }
+            prefs[Keys.PROFILES_JSON] = encodeProfiles(remaining)
+            val nextActive = remaining.first()
+            prefs[Keys.ACTIVE_PROFILE_ID] = nextActive.id
+            prefs[Keys.PROFILE_NAME] = nextActive.name
+            deleted = true
+        }
+        return deleted
+    }
+
+    private fun parseProfiles(rawJson: String?, fallbackName: String): List<UserProfile> {
+        if (rawJson.isNullOrBlank()) {
+            return listOf(UserProfile(id = "default_profile", name = fallbackName))
+        }
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            val out = mutableListOf<UserProfile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { continue }
+                val name = obj.optString("name").ifBlank { "Viewer ${i + 1}" }
+                val avatar = obj.optString("avatarPath").takeIf { it.isNotBlank() && File(it).exists() }
+                out.add(UserProfile(id = id, name = name, avatarPath = avatar))
+            }
+            if (out.isEmpty()) listOf(UserProfile(id = "default_profile", name = fallbackName)) else out
+        }.getOrElse {
+            listOf(UserProfile(id = "default_profile", name = fallbackName))
+        }
+    }
+
+    private fun encodeProfiles(profiles: List<UserProfile>): String {
+        val arr = JSONArray()
+        profiles.forEach { p ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("avatarPath", p.avatarPath.orEmpty())
+                }
+            )
+        }
+        return arr.toString()
     }
 }

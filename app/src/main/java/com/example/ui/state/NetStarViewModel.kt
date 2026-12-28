@@ -17,6 +17,7 @@ import com.example.data.model.ParsedMagnet
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
 import com.example.data.model.StreamSource
+import com.example.data.model.VideoPlayerEngine
 import com.example.data.network.MagnetParser
 import com.example.data.network.NetStarHttpClient
 import com.example.data.repository.NetStarRepository
@@ -531,8 +532,49 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     fun setProfileName(name: String) {
         viewModelScope.launch {
-            repository.settingsStore.setProfileName(name)
+            val activeId = uiState.value.settings.activeProfileId
+            repository.settingsStore.updateProfile(activeId, name)
             emitFeedback("Profile updated")
+        }
+    }
+
+    fun selectProfile(profileId: String) {
+        viewModelScope.launch {
+            repository.settingsStore.selectProfile(profileId)
+        }
+    }
+
+    fun addProfile(name: String) {
+        viewModelScope.launch {
+            repository.settingsStore.addProfile(name)
+            emitFeedback("Created profile \"${name.trim()}\"")
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        viewModelScope.launch {
+            val deleted = repository.settingsStore.deleteProfile(profileId)
+            emitFeedback(if (deleted) "Profile deleted" else "Keep at least one profile")
+        }
+    }
+
+    fun updateProfileAvatar(profileId: String, avatarPath: String?) {
+        viewModelScope.launch {
+            repository.settingsStore.updateProfileAvatar(profileId, avatarPath)
+            emitFeedback(if (avatarPath != null) "Profile photo updated" else "Profile photo removed")
+        }
+    }
+
+    fun setPreferredPlayerEngine(engine: VideoPlayerEngine) {
+        viewModelScope.launch {
+            repository.settingsStore.setPreferredPlayerEngine(engine)
+            emitFeedback("Default player: ${engine.label}")
+        }
+    }
+
+    fun setDefaultAudioBoostPercent(percent: Int) {
+        viewModelScope.launch {
+            repository.settingsStore.setDefaultAudioBoostPercent(percent)
         }
     }
 

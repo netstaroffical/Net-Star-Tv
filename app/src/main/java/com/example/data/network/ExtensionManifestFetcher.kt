@@ -97,22 +97,74 @@ class ExtensionManifestFetcher {
                     }
 
                     preferredType == ExtensionType.TORRENT_BRIDGE -> {
+                        val bridgeName = customName?.takeIf { it.isNotBlank() } ?: "Torrent HTTP Bridge"
+                        val bridgeBase = cleanUrl.trimEnd('/')
+                        val liveFromBridge = mutableListOf<LiveChannelEntity>()
+                        val mediaFromBridge = mutableListOf<CustomMediaEntity>()
+                        val trimmed = body.trimStart()
+                        when {
+                            trimmed.startsWith("#EXTM3U", ignoreCase = true) -> {
+                                liveFromBridge.addAll(
+                                    M3uParser.parse(
+                                        rawContent = body,
+                                        sourcePlaylist = bridgeName,
+                                        catalogName = "Others",
+                                        favoriteIds = favoriteChannelIds
+                                    )
+                                )
+                            }
+                            trimmed.startsWith("{") -> {
+                                val parsed = parseStremioOrJsonManifest(
+                                    jsonText = body,
+                                    url = cleanUrl,
+                                    preferredType = ExtensionType.TORRENT_BRIDGE,
+                                    customName = bridgeName,
+                                    overrideCatalogName = catalogName,
+                                    extensionId = resolvedId,
+                                    favoriteChannelIds = favoriteChannelIds,
+                                    routeLiveToOthers = true
+                                )
+                                liveFromBridge.addAll(parsed.liveChannels)
+                                mediaFromBridge.addAll(parsed.catalogItems)
+                            }
+                            trimmed.startsWith("[") -> {
+                                val parsed = parseJsonArrayCatalog(
+                                    array = JSONArray(body),
+                                    url = cleanUrl,
+                                    preferredType = ExtensionType.TORRENT_BRIDGE,
+                                    customName = bridgeName,
+                                    overrideCatalogName = catalogName,
+                                    extensionId = resolvedId,
+                                    favoriteChannelIds = favoriteChannelIds,
+                                    routeLiveToOthers = true
+                                )
+                                liveFromBridge.addAll(parsed.liveChannels)
+                                mediaFromBridge.addAll(parsed.catalogItems)
+                            }
+                        }
+                        val statusSummary = buildString {
+                            append("Online (${response.code})")
+                            if (mediaFromBridge.isNotEmpty()) append(" · ${mediaFromBridge.size} videos")
+                            if (liveFromBridge.isNotEmpty()) append(" · ${liveFromBridge.size} Live → Others")
+                        }
                         val ext = ExtensionEntity(
                             id = resolvedId,
-                            name = customName?.takeIf { it.isNotBlank() } ?: "Torrent HTTP Bridge",
+                            name = bridgeName,
                             catalogName = catalogName?.takeIf { it.isNotBlank() } ?: "Bridge",
                             version = "HTTP",
                             typeName = ExtensionType.TORRENT_BRIDGE.name,
-                            endpointUrl = cleanUrl.trimEnd('/'),
-                            description = "Connected bridge endpoint: ${body.take(80).trim()}",
+                            endpointUrl = bridgeBase,
+                            description = "Bridge supports MP4/MKV/AVI/MOV/Torrent & Live TV → Others",
                             isEnabled = true,
-                            itemCount = 1,
+                            itemCount = (mediaFromBridge.size + liveFromBridge.size).coerceAtLeast(1),
                             lastSyncedAt = System.currentTimeMillis(),
-                            statusMessage = "Online (${response.code})"
+                            statusMessage = statusSummary
                         )
                         ExtensionSyncResult(
                             extension = ext,
-                            message = "Bridge reachable (HTTP ${response.code})"
+                            liveChannels = liveFromBridge,
+                            catalogItems = mediaFromBridge,
+                            message = "Bridge $statusSummary"
                         )
                     }
 
@@ -123,7 +175,9 @@ class ExtensionManifestFetcher {
                             preferredType = preferredType,
                             customName = customName,
                             overrideCatalogName = catalogName,
-                            extensionId = resolvedId
+                            extensionId = resolvedId,
+                            favoriteChannelIds = favoriteChannelIds,
+                            routeLiveToOthers = preferredType != ExtensionType.M3U_PLAYLIST
                         )
                     }
 
@@ -134,7 +188,9 @@ class ExtensionManifestFetcher {
                             preferredType = preferredType,
                             customName = customName,
                             overrideCatalogName = catalogName,
-                            extensionId = resolvedId
+                            extensionId = resolvedId,
+                            favoriteChannelIds = favoriteChannelIds,
+                            routeLiveToOthers = preferredType != ExtensionType.M3U_PLAYLIST
                         )
                     }
 
@@ -168,7 +224,9 @@ class ExtensionManifestFetcher {
         preferredType: ExtensionType,
         customName: String?,
         overrideCatalogName: String?,
-        extensionId: String
+        extensionId: String,
+        favoriteChannelIds: Set<String> = emptySet(),
+        routeLiveToOthers: Boolean = true
     ): ExtensionSyncResult {
         val json = JSONObject(jsonText)
         val name = customName?.takeIf { it.isNotBlank() }
@@ -180,24 +238,64 @@ class ExtensionManifestFetcher {
         val addonBaseUrl = url.substringBefore("/manifest.json").trimEnd('/')
 
         val catalogItems = mutableListOf<CustomMediaEntity>()
+        val bridgeLiveChannels = mutableListOf<LiveChannelEntity>()
 
-        // 1) Parse inline metas/items/streams if present
-        val inlineMetas = json.optJSONArray("metas") ?: json.optJSONArray("items") ?: json.optJSONArray("streams")
+        // 0) Extract any live TV channels declared inside bridge JSON payloads -> Live TV "Others"
+        val liveArr = json.optJSONArray("liveChannels") ?: json.optJSONArray("channels")
+        if (liveArr != null) {
+            bridgeLiveChannels.addAll(
+                extractLiveChannelsFromJson(liveArr, name, favoriteChannelIds)
+            )
+        }
+
+        // 1) Parse inline metas/items/streams/torrents if present
+        val inlineMetas = json.optJSONArray("metas")
+            ?: json.optJSONArray("items")
+            ?: json.optJSONArray("streams")
+            ?: json.optJSONArray("torrents")
         if (inlineMetas != null) {
             val inlineCatalog = overrideCatalogName?.takeIf { it.isNotBlank() } ?: name
             catalogItems.addAll(parseMetaArray(inlineMetas, name, inlineCatalog, addonBaseUrl, "movie"))
+            if (routeLiveToOthers) {
+                bridgeLiveChannels.addAll(
+                    extractLiveChannelsFromJson(inlineMetas, name, favoriteChannelIds, onlyLiveEntries = true)
+                )
+            }
         }
 
-        // 2) Auto-fetch live catalogs defined in Stremio manifest.json
+        // 2) Auto-fetch live Movie & Series catalogs defined in Stremio manifest.json
         val catalogsArr = json.optJSONArray("catalogs")
         var fetchedCatalogCount = 0
         if (catalogsArr != null && url.contains("manifest.json", ignoreCase = true)) {
-            for (i in 0 until minOf(catalogsArr.length(), 4)) {
+            val catalogSpecs = mutableListOf<Triple<String, String, String>>()
+            for (i in 0 until catalogsArr.length()) {
                 val catObj = catalogsArr.optJSONObject(i) ?: continue
                 val catType = catObj.optString("type").ifBlank { "movie" }
                 val catId = catObj.optString("id").ifBlank { continue }
-                val catNameRaw = catObj.optString("name").ifBlank { "$name ${catType.replaceFirstChar { it.uppercase() }}" }
-                val finalCatalogName = overrideCatalogName?.takeIf { it.isNotBlank() } ?: catNameRaw
+                val rawName = catObj.optString("name")
+                    .ifBlank { "${catType.replaceFirstChar { it.uppercase() }}" }
+                catalogSpecs.add(Triple(catType, catId, rawName))
+            }
+            // Prioritize movie & series catalogs so Home is always full of Movies & Series!
+            val prioritized = (
+                catalogSpecs.filter { it.first.equals("movie", true) }.take(2) +
+                    catalogSpecs.filter { it.first.equals("series", true) }.take(2) +
+                    catalogSpecs.filter { !it.first.equals("movie", true) && !it.first.equals("series", true) }.take(2)
+                ).distinct().take(6)
+
+            for ((catType, catId, catNameRaw) in prioritized) {
+                val typeLabel = when {
+                    catType.equals("movie", true) -> "Movies"
+                    catType.equals("series", true) -> "Series"
+                    catType.equals("tv", true) -> "Others"
+                    else -> catNameRaw
+                }
+                val finalCatalogName = when {
+                    catType.equals("tv", true) && routeLiveToOthers -> "Others"
+                    !overrideCatalogName.isNullOrBlank() && overrideCatalogName != "Movies & Series" -> overrideCatalogName
+                    catNameRaw.contains("movie", true) || catNameRaw.contains("series", true) -> catNameRaw
+                    else -> "$catNameRaw $typeLabel"
+                }
                 val encodedType = URLEncoder.encode(catType, "UTF-8")
                 val encodedId = URLEncoder.encode(catId, "UTF-8")
                 val catalogUrl = "$addonBaseUrl/catalog/$encodedType/$encodedId.json"
@@ -214,9 +312,15 @@ class ExtensionManifestFetcher {
                                 val catJson = JSONObject(catBody)
                                 val metas = catJson.optJSONArray("metas")
                                 if (metas != null) {
-                                    catalogItems.addAll(
-                                        parseMetaArray(metas, name, finalCatalogName, addonBaseUrl, catType)
-                                    )
+                                    if (catType.equals("tv", true) && routeLiveToOthers) {
+                                        bridgeLiveChannels.addAll(
+                                            extractLiveChannelsFromJson(metas, name, favoriteChannelIds, onlyLiveEntries = false)
+                                        )
+                                    } else {
+                                        catalogItems.addAll(
+                                            parseMetaArray(metas, name, finalCatalogName, addonBaseUrl, catType)
+                                        )
+                                    }
                                     fetchedCatalogCount++
                                 }
                             }
@@ -227,16 +331,22 @@ class ExtensionManifestFetcher {
         }
 
         val resolvedType = when {
+            preferredType == ExtensionType.TORRENT_BRIDGE -> ExtensionType.TORRENT_BRIDGE
             json.has("pluginLists") || json.has("manifestVersion") -> ExtensionType.CLOUDSTREAM_REPO
             json.has("catalogs") || json.has("resources") -> ExtensionType.STREMIO_ADDON
             else -> preferredType
         }
 
         val totalItems = catalogItems.size
-        val statusMsg = when {
-            fetchedCatalogCount > 0 -> "Synced $totalItems items from $fetchedCatalogCount catalog(s)"
-            resolvedType == ExtensionType.CLOUDSTREAM_REPO -> "Metadata only (.cs3 runtime execution disabled)"
-            else -> "Manifest verified (${resolvedType.label})"
+        val statusMsg = buildString {
+            when {
+                fetchedCatalogCount > 0 -> append("Synced $totalItems titles from $fetchedCatalogCount catalog(s)")
+                resolvedType == ExtensionType.CLOUDSTREAM_REPO -> append("Metadata only (.cs3 runtime execution disabled)")
+                else -> append("Manifest verified (${resolvedType.label})")
+            }
+            if (bridgeLiveChannels.isNotEmpty()) {
+                append(" · ${bridgeLiveChannels.size} Live → Others")
+            }
         }
 
         val ext = ExtensionEntity(
@@ -248,15 +358,68 @@ class ExtensionManifestFetcher {
             endpointUrl = url,
             description = desc,
             isEnabled = true,
-            itemCount = totalItems.coerceAtLeast(json.optJSONArray("catalogs")?.length() ?: 0),
+            itemCount = (totalItems + bridgeLiveChannels.size).coerceAtLeast(json.optJSONArray("catalogs")?.length() ?: 0),
             lastSyncedAt = System.currentTimeMillis(),
             statusMessage = statusMsg
         )
         return ExtensionSyncResult(
             extension = ext,
+            liveChannels = bridgeLiveChannels.distinctBy { it.id },
             catalogItems = catalogItems.distinctBy { it.id },
-            message = "Loaded $name ($totalItems items)"
+            message = "Loaded $name ($totalItems titles${if (bridgeLiveChannels.isNotEmpty()) ", ${bridgeLiveChannels.size} live → Others" else ""})"
         )
+    }
+
+    private fun extractLiveChannelsFromJson(
+        array: JSONArray,
+        sourceName: String,
+        favoriteChannelIds: Set<String>,
+        onlyLiveEntries: Boolean = false
+    ): List<LiveChannelEntity> {
+        val out = mutableListOf<LiveChannelEntity>()
+        for (i in 0 until minOf(array.length(), 200)) {
+            val obj = array.optJSONObject(i) ?: continue
+            val type = obj.optString("type").lowercase()
+            val streamUrl = obj.optString("streamUrl")
+                .ifBlank { obj.optString("url") }
+                .ifBlank { obj.optString("link") }
+                .trim()
+            if (!streamUrl.startsWith("http://", true) &&
+                !streamUrl.startsWith("https://", true) &&
+                !streamUrl.startsWith("rtsp://", true) &&
+                !streamUrl.startsWith("rtmp://", true)
+            ) continue
+            val looksLive = type == "tv" || type == "live" || type == "channel" ||
+                obj.optBoolean("isLive", false) ||
+                streamUrl.contains(".m3u8", true) ||
+                streamUrl.startsWith("rtsp://", true) ||
+                streamUrl.startsWith("rtmp://", true)
+            if (onlyLiveEntries && !looksLive) continue
+
+            val chName = obj.optString("name")
+                .ifBlank { obj.optString("title") }
+                .ifBlank { "Bridge Live ${i + 1}" }
+            val logo = obj.optString("logo")
+                .ifBlank { obj.optString("poster") }
+                .takeIf { it.startsWith("http") }
+            val stableKey = "$sourceName|others|$chName|$streamUrl"
+            val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
+            out.add(
+                LiveChannelEntity(
+                    id = stableId,
+                    name = chName,
+                    category = obj.optString("category").ifBlank { "Bridge" },
+                    catalogName = "Others",
+                    streamUrl = streamUrl,
+                    logoUrl = logo,
+                    quality = StreamFormat.detect(streamUrl).badge,
+                    country = obj.optString("country").ifBlank { "BRIDGE" }.uppercase(),
+                    sourcePlaylist = sourceName,
+                    isFavorite = favoriteChannelIds.contains(stableId)
+                )
+            )
+        }
+        return out
     }
 
     private fun parseMetaArray(
@@ -329,11 +492,16 @@ class ExtensionManifestFetcher {
         preferredType: ExtensionType,
         customName: String?,
         overrideCatalogName: String?,
-        extensionId: String
+        extensionId: String,
+        favoriteChannelIds: Set<String> = emptySet(),
+        routeLiveToOthers: Boolean = true
     ): ExtensionSyncResult {
         val name = customName?.takeIf { it.isNotBlank() } ?: "JSON Feed"
         val catalogName = overrideCatalogName?.takeIf { it.isNotBlank() } ?: name
         val items = parseMetaArray(array, name, catalogName, url.substringBeforeLast('/'), "movie")
+        val liveChannels = if (routeLiveToOthers) {
+            extractLiveChannelsFromJson(array, name, favoriteChannelIds, onlyLiveEntries = true)
+        } else emptyList()
         val ext = ExtensionEntity(
             id = extensionId,
             name = name,
@@ -341,13 +509,18 @@ class ExtensionManifestFetcher {
             version = "JSON",
             typeName = preferredType.name,
             endpointUrl = url,
-            description = "Loaded ${items.size} items from JSON feed",
+            description = "Loaded ${items.size} items${if (liveChannels.isNotEmpty()) ", ${liveChannels.size} live → Others" else ""} from JSON feed",
             isEnabled = true,
-            itemCount = items.size,
+            itemCount = items.size + liveChannels.size,
             lastSyncedAt = System.currentTimeMillis(),
             statusMessage = "${items.size} items loaded"
         )
-        return ExtensionSyncResult(ext, catalogItems = items, message = "Loaded ${items.size} feed items")
+        return ExtensionSyncResult(
+            extension = ext,
+            liveChannels = liveChannels,
+            catalogItems = items,
+            message = "Loaded ${items.size} feed items${if (liveChannels.isNotEmpty()) " & ${liveChannels.size} live → Others" else ""}"
+        )
     }
 
     suspend fun resolveStremioStreams(

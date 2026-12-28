@@ -29,16 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +81,9 @@ import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
 import com.example.ui.state.NetStarUiState
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import java.io.File
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
@@ -112,36 +114,46 @@ fun HomeScreen(
     var searchExpanded by remember { mutableStateOf(false) }
 
     val query = uiState.searchQuery.trim().lowercase()
+    val activeProfile = uiState.settings.activeProfile
 
-    // Group live Stremio addon / custom items by catalogName
-    val catalogGroups = remember(catalogItems, query) {
-        val filtered = if (query.isEmpty()) catalogItems
-        else catalogItems.filter {
+    // Home focuses FULL and FULL on Movies & Series catalogs!
+    val moviesAndSeriesItems = remember(catalogItems, query) {
+        val base = catalogItems.filter { it.type != MediaType.LIVE_TV }
+        if (query.isEmpty()) base
+        else base.filter {
             it.title.lowercase().contains(query) ||
                 it.catalogName.lowercase().contains(query) ||
                 it.providerName.lowercase().contains(query)
         }
-        filtered.groupBy { it.catalogName.ifBlank { "Catalog" } }
     }
 
-    val availableFilters = remember(catalogGroups) {
-        listOf("All") + catalogGroups.keys.toList()
-    }
-
-    val visibleGroups = remember(catalogGroups, uiState.selectedHomeFilter) {
-        if (uiState.selectedHomeFilter == "All" || !catalogGroups.containsKey(uiState.selectedHomeFilter)) {
-            catalogGroups
-        } else {
-            mapOf(uiState.selectedHomeFilter to catalogGroups.getValue(uiState.selectedHomeFilter))
+    val filteredByTopChip = remember(moviesAndSeriesItems, uiState.selectedHomeFilter) {
+        when (uiState.selectedHomeFilter) {
+            "Movies" -> moviesAndSeriesItems.filter {
+                it.type == MediaType.MOVIE || it.catalogName.contains("movie", true) || it.type == MediaType.TORRENT || it.type == MediaType.WEB_STREAM
+            }
+            "Series" -> moviesAndSeriesItems.filter {
+                it.type == MediaType.SERIES || it.type == MediaType.EPISODE || it.catalogName.contains("series", true)
+            }
+            "All" -> moviesAndSeriesItems
+            else -> moviesAndSeriesItems.filter { it.catalogName.equals(uiState.selectedHomeFilter, true) }
         }
     }
 
-    val livePreviewChannels = remember(uiState.liveChannels, query) {
-        val base = if (query.isEmpty()) uiState.liveChannels
-        else uiState.liveChannels.filter {
-            it.name.lowercase().contains(query) || it.catalogName.lowercase().contains(query)
-        }
-        base.take(16)
+    val catalogGroups = remember(filteredByTopChip) {
+        filteredByTopChip.groupBy { it.catalogName.ifBlank { "Movies" } }
+    }
+
+    val availableFilters = remember(moviesAndSeriesItems) {
+        val dynamicCats = moviesAndSeriesItems.map { it.catalogName.ifBlank { "Movies" } }.distinct()
+        (listOf("All", "Movies", "Series") + dynamicCats).distinct()
+    }
+
+    val movieCount = remember(moviesAndSeriesItems) {
+        moviesAndSeriesItems.count { it.type == MediaType.MOVIE || it.catalogName.contains("movie", true) }
+    }
+    val seriesCount = remember(moviesAndSeriesItems) {
+        moviesAndSeriesItems.count { it.type == MediaType.SERIES || it.catalogName.contains("series", true) }
     }
 
     LazyColumn(
@@ -172,15 +184,37 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        NetStarArtwork(
-                            drawableRes = R.drawable.net_star_icon_1798489308689,
-                            imageUrl = null,
-                            contentDescription = stringResource(R.string.cd_app_logo),
+                    // Tapping Net Star icon opens Profile & Picture manager!
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .tvFocusable(shape = RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenAccount)
+                            .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                            .testTag("home_logo_profile_button")
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        ) {
+                            if (!activeProfile.avatarPath.isNullOrBlank() && File(activeProfile.avatarPath).exists()) {
+                                AsyncImage(
+                                    model = File(activeProfile.avatarPath),
+                                    contentDescription = "Open Profile",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                NetStarArtwork(
+                                    drawableRes = R.drawable.net_star_icon_1798489308689,
+                                    imageUrl = null,
+                                    contentDescription = stringResource(R.string.cd_app_logo),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
@@ -189,45 +223,24 @@ fun HomeScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "LIVE · ADDONS · BRIDGE",
+                                text = "LIVE TV · MOVIES",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
 
+                    // Swapped positions: Search icon sits where Shield icon was; Shield sits where Search icon was!
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (uiState.settings.adBlockEnabled) ShieldEmeraldContainer.copy(alpha = 0.9f)
-                            else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.settings.adBlockEnabled) ShieldEmerald.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outline
-                            ),
-                            modifier = Modifier
-                                .tvFocusable(shape = RoundedCornerShape(20.dp))
-                                .clickable(onClick = onGoToSettings)
-                                .testTag("home_adblock_pill")
+                        IconButton(
+                            onClick = { searchExpanded = !searchExpanded },
+                            modifier = Modifier.testTag("home_search_toggle")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = "Ad-Blocker Shield",
-                                    tint = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (uiState.settings.adBlockEnabled) "${uiState.settings.blockedCount}" else "OFF",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Icon(
+                                imageVector = if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.cd_search),
+                                tint = Color.White
+                            )
                         }
                         IconButton(
                             onClick = onOpenVpn,
@@ -252,30 +265,42 @@ fun HomeScreen(
                             } else {
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
-                                    contentDescription = "Sync addons and Live TV playlists",
+                                    contentDescription = "Sync Movies & Series catalogs",
                                     tint = Color.White
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { searchExpanded = !searchExpanded },
-                            modifier = Modifier.testTag("home_search_toggle")
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (uiState.settings.adBlockEnabled) ShieldEmeraldContainer.copy(alpha = 0.9f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.settings.adBlockEnabled) ShieldEmerald.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier
+                                .tvFocusable(shape = RoundedCornerShape(20.dp))
+                                .clickable(onClick = onGoToSettings)
+                                .testTag("home_adblock_pill")
                         ) {
-                            Icon(
-                                imageVector = if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
-                                contentDescription = stringResource(R.string.cd_search),
-                                tint = Color.White
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenAccount,
-                            modifier = Modifier.testTag("home_account_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = "Account",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "Ad-Blocker Shield",
+                                    tint = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (uiState.settings.adBlockEnabled) "${uiState.settings.blockedCount}" else "OFF",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -339,29 +364,38 @@ fun HomeScreen(
             ) {
                 item {
                     QuickActionPill(
-                        icon = Icons.Filled.VpnKey,
-                        label = "One-Touch VPN",
+                        icon = Icons.Filled.Movie,
+                        label = "Movies ($movieCount)",
                         accent = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenVpn,
-                        tag = "quick_action_vpn"
+                        onClick = { onFilterChange("Movies") },
+                        tag = "quick_action_movies"
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.Tv,
+                        label = "Series ($seriesCount)",
+                        accent = StellarViolet,
+                        onClick = { onFilterChange("Series") },
+                        tag = "quick_action_series"
                     )
                 }
                 item {
                     QuickActionPill(
                         icon = Icons.Filled.Link,
-                        label = "Play URL / Magnet",
-                        accent = StarlightCyan,
+                        label = "Play URL / Torrent",
+                        accent = AmberGold,
                         onClick = onOpenQuickPlay,
                         tag = "quick_action_stream"
                     )
                 }
                 item {
                     QuickActionPill(
-                        icon = Icons.Filled.Extension,
-                        label = "Add Stremio Addon",
-                        accent = StellarViolet,
-                        onClick = onGoToExtensions,
-                        tag = "quick_action_addons"
+                        icon = Icons.Filled.VpnKey,
+                        label = "VPN",
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenVpn,
+                        tag = "quick_action_vpn"
                     )
                 }
                 item {
@@ -375,20 +409,11 @@ fun HomeScreen(
                 }
                 item {
                     QuickActionPill(
-                        icon = Icons.Filled.LiveTv,
-                        label = "Live TV (${uiState.liveChannels.size})",
-                        accent = AmberGold,
-                        onClick = onGoToLiveTv,
-                        tag = "quick_action_live_tv"
-                    )
-                }
-                item {
-                    QuickActionPill(
-                        icon = Icons.Filled.ChildCare,
-                        label = "Kids",
-                        accent = AmberGold,
-                        onClick = onGoToKids,
-                        tag = "quick_action_kids"
+                        icon = Icons.Filled.Extension,
+                        label = "Addons",
+                        accent = StellarViolet,
+                        onClick = onGoToExtensions,
+                        tag = "quick_action_addons"
                     )
                 }
             }
@@ -438,73 +463,33 @@ fun HomeScreen(
             }
         }
 
-        // Live TV Quick Preview Rail (Real fetched channels from Tamil, Malayalam, Kids, etc.)
-        if (livePreviewChannels.isNotEmpty()) {
-            item(key = "live_preview_header") {
-                SectionHeader(
-                    title = "Live TV Now",
-                    subtitle = "Tamil, Malayalam, Kids & custom M3U playlists",
-                    actionLabel = "See All",
-                    onActionClick = onGoToLiveTv,
-                    modifier = Modifier.padding(top = 18.dp, bottom = 10.dp)
-                )
-            }
-            item(key = "live_preview_rail") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(livePreviewChannels, key = { "hl_${it.id}" }) { ch ->
-                        HomeLiveChannelCard(
-                            channel = ch,
-                            onClick = {
-                                onPlayRequest(
-                                    PlayerLaunchRequest(
-                                        mediaId = ch.id,
-                                        title = ch.name,
-                                        subtitle = "LIVE · ${ch.catalogName} (${ch.quality})",
-                                        streamUrl = ch.streamUrl,
-                                        format = StreamFormat.detect(ch.streamUrl),
-                                        isLive = true,
-                                        artworkRes = R.drawable.img_live_broadcast_1798489310968,
-                                        artworkUrl = ch.logoUrl,
-                                        mediaType = MediaType.LIVE_TV
-                                    )
-                                )
-                            }
+        // Movies & Series Filter Bar (Full Movies & Series Home experience!)
+        item(key = "home_filters") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(availableFilters) { filter ->
+                    val selected = uiState.selectedHomeFilter == filter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onFilterChange(filter) },
+                        label = { Text(filter) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
                         )
-                    }
+                    )
                 }
             }
         }
 
-        // Dynamic Catalog Filter Chips (only when Stremio/custom catalogs exist)
         if (catalogGroups.isNotEmpty()) {
-            item(key = "home_filters") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(availableFilters) { filter ->
-                        val selected = uiState.selectedHomeFilter == filter
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onFilterChange(filter) },
-                            label = { Text(filter) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                    }
-                }
-            }
-
-            visibleGroups.forEach { (catalogName, items) ->
+            catalogGroups.forEach { (catalogName, items) ->
                 item(key = "cat_header_$catalogName") {
                     SectionHeader(
                         title = catalogName,
-                        subtitle = "${items.size} title${if (items.size == 1) "" else "s"} from enabled addons",
+                        subtitle = "${items.size} title${if (items.size == 1) "" else "s"} · ExoPlayer & LibVLC ready",
                         modifier = Modifier.padding(top = 12.dp, bottom = 10.dp)
                     )
                 }
@@ -523,7 +508,6 @@ fun HomeScreen(
                 }
             }
         } else {
-            // Clean prompt to connect Stremio addon catalogs (zero fake sample movies!)
             item(key = "no_addons_prompt") {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -545,21 +529,22 @@ fun HomeScreen(
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                         ) {
                             Icon(
-                                Icons.Filled.Extension,
+                                Icons.Filled.Movie,
                                 contentDescription = null,
-                                tint = StarlightCyan,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Connect Stremio Addons for Home Catalogs",
+                            text = if (uiState.isSyncingExtension) "Loading Movies & Series..."
+                            else "Sync Movies & Series Catalogs",
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Net Star auto-fetches live catalogs from your enabled Stremio addon manifest URLs on every launch — no hardcoded sample movies.",
+                            text = "Tap Refresh or add a Stremio addon / torrent bridge to populate full Movies & Series catalogs on Home.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -567,90 +552,24 @@ fun HomeScreen(
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
+                                onClick = onSyncAll,
+                                modifier = Modifier.testTag("home_sync_catalogs_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reload Catalog")
+                            }
+                            Button(
                                 onClick = onGoToExtensions,
                                 modifier = Modifier.testTag("home_connect_addon_button")
                             ) {
                                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Add Addon")
+                                Text("Addons")
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeLiveChannelCard(
-    channel: LiveChannelEntity,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier
-            .width(176.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .tvFocusable(shape = RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LivePulseBadge()
-                FormatBadge(text = channel.catalogName)
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    if (!channel.logoUrl.isNullOrBlank()) {
-                        NetStarArtwork(
-                            drawableRes = R.drawable.img_live_broadcast_1798489310968,
-                            imageUrl = channel.logoUrl,
-                            contentDescription = channel.name,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.LiveTv,
-                            contentDescription = null,
-                            tint = StarlightCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = channel.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = channel.quality,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = StarlightCyan,
-                    modifier = Modifier.size(18.dp)
-                )
             }
         }
     }

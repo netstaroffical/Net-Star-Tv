@@ -16,11 +16,15 @@ enum class StreamFormat(val badge: String) {
     DASH("DASH"),
     SMOOTH("MSS"),
     RTSP("RTSP"),
+    RTMP("RTMP"),
     MP4("MP4"),
     MKV("MKV"),
     WEBM("WEBM"),
     AVI("AVI"),
     MOV("MOV"),
+    FLV("FLV"),
+    WMV("WMV"),
+    OGG("OGG"),
     TS("TS"),
     MAGNET("MAGNET"),
     TORRENT("TORRENT"),
@@ -38,11 +42,15 @@ enum class StreamFormat(val badge: String) {
                 lower.contains(".mpd") || lower.contains("dash") -> DASH
                 lower.contains(".ism") || lower.contains("manifest") -> SMOOTH
                 lower.startsWith("rtsp://") -> RTSP
+                lower.startsWith("rtmp://") -> RTMP
                 lower.contains(".mkv") -> MKV
                 lower.contains(".webm") -> WEBM
                 lower.contains(".avi") -> AVI
                 lower.contains(".mov") -> MOV
-                lower.contains(".ts") -> TS
+                lower.contains(".flv") -> FLV
+                lower.contains(".wmv") -> WMV
+                lower.contains(".ogv") || lower.contains(".ogg") -> OGG
+                lower.contains(".m2ts") || lower.contains(".ts") -> TS
                 lower.contains(".mp4") || lower.contains(".m4v") -> MP4
                 else -> AUTO
             }
@@ -69,8 +77,32 @@ enum class DownloadStatus(val label: String) {
 enum class AspectRatioMode(val label: String) {
     FIT("Fit"),
     FILL("Fill"),
-    ZOOM("Zoom")
+    ZOOM("Zoom"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3"),
+    STRETCH("Stretch")
 }
+
+enum class VideoPlayerEngine(val label: String) {
+    AUTO("Auto"),
+    EXO_PLAYER("ExoPlayer"),
+    LIB_VLC("LibVLC")
+}
+
+enum class VideoQualityPreset(val label: String, val maxWidth: Int, val maxHeight: Int) {
+    AUTO("Auto", 0, 0),
+    Q_4K("4K", 3840, 2160),
+    Q_1080P("1080p", 1920, 1080),
+    Q_720P("720p", 1280, 720),
+    Q_480P("480p", 854, 480),
+    DATA_SAVER("360p", 640, 360)
+}
+
+data class UserProfile(
+    val id: String,
+    val name: String,
+    val avatarPath: String? = null
+)
 
 data class StreamSource(
     val id: String,
@@ -81,7 +113,11 @@ data class StreamSource(
     val provider: String = "Direct",
     val subtitleUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
-    val isDownloadable: Boolean = format in setOf(StreamFormat.MP4, StreamFormat.MKV, StreamFormat.WEBM, StreamFormat.MOV, StreamFormat.AVI, StreamFormat.TS)
+    val isDownloadable: Boolean = format in setOf(
+        StreamFormat.MP4, StreamFormat.MKV, StreamFormat.WEBM,
+        StreamFormat.MOV, StreamFormat.AVI, StreamFormat.FLV,
+        StreamFormat.WMV, StreamFormat.TS
+    )
 )
 
 data class EpisodeItem(
@@ -131,7 +167,9 @@ data class PlayerLaunchRequest(
     val artworkUrl: String? = null,
     val mediaType: MediaType = MediaType.MOVIE,
     val subtitleUrl: String? = null,
-    val isOffline: Boolean = false
+    val isOffline: Boolean = false,
+    val alternateSources: List<StreamSource> = emptyList(),
+    val preferredEngine: VideoPlayerEngine = VideoPlayerEngine.AUTO
 )
 
 data class ParsedMagnet(
@@ -197,5 +235,17 @@ data class AppSettings(
     val dohProviderUrl: String = DohProviderOption.CLOUDFLARE.endpoint,
     val httpsOnlyLinks: Boolean = true,
     val preferredVpnPackage: String = "ch.protonvpn.android",
-    val themePresetName: String = NetStarThemePreset.STARLIGHT_CYAN.name
-)
+    val themePresetName: String = NetStarThemePreset.STARLIGHT_CYAN.name,
+    val preferredPlayerEngineName: String = VideoPlayerEngine.AUTO.name,
+    val defaultAudioBoostPercent: Int = 100,
+    val profiles: List<UserProfile> = listOf(UserProfile(id = "default_profile", name = "Net Star Viewer")),
+    val activeProfileId: String = "default_profile"
+) {
+    val activeProfile: UserProfile
+        get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+            ?: UserProfile(id = "default_profile", name = profileName)
+
+    val preferredPlayerEngine: VideoPlayerEngine
+        get() = runCatching { VideoPlayerEngine.valueOf(preferredPlayerEngineName) }
+            .getOrDefault(VideoPlayerEngine.AUTO)
+}

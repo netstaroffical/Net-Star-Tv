@@ -65,6 +65,7 @@ import com.example.R
 import com.example.data.model.AppSettings
 import com.example.data.model.DohProviderOption
 import com.example.data.model.NetStarThemePreset
+import com.example.data.model.VideoPlayerEngine
 import com.example.data.network.VpnLauncher
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
@@ -101,6 +102,7 @@ fun SettingsScreen(
     onHttpsOnlyChange: (Boolean) -> Unit,
     onPreferredVpnChange: (String) -> Unit,
     onLaunchVpn: () -> Unit,
+    onPreferredEngineChange: (VideoPlayerEngine) -> Unit,
     onHwDecoderChange: (Boolean) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onClearContinueWatching: () -> Unit
@@ -526,6 +528,33 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.VideoSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Default Video Player Engine", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Live TV uses ExoPlayer. Movies & Series support both ExoPlayer and LibVLC (MKV, AVI, WMV, FLV, AC3/DTS) with buffer-free auto-retry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            VideoPlayerEngine.AUTO to "Auto (Live: Exo)",
+                            VideoPlayerEngine.EXO_PLAYER to "ExoPlayer",
+                            VideoPlayerEngine.LIB_VLC to "LibVLC"
+                        ).forEach { (eng, label) ->
+                            FilterChip(
+                                selected = settings.preferredPlayerEngine == eng,
+                                onClick = { onPreferredEngineChange(eng) },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.VideoSettings, contentDescription = null, tint = StarlightCyan)
                         Spacer(Modifier.width(8.dp))
                         Text("Default Playback Speed", style = MaterialTheme.typography.titleMedium)
@@ -667,7 +696,18 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Engine & Shield", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Media3 ExoPlayer · DoH · Ad-Shield", style = MaterialTheme.typography.labelSmall, color = ShieldEmerald)
+                        Text("ExoPlayer · LibVLC · DoH · Ad-Shield", style = MaterialTheme.typography.labelSmall, color = ShieldEmerald)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Created by", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "Malu Appu",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }

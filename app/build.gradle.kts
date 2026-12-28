@@ -68,6 +68,11 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      pickFirsts.addAll(listOf("**/libc++_shared.so", "**/libvlc.so"))
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -115,6 +120,8 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer.rtsp)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  // LibVLC (universal MKV/AVI/WMV/FLV/AC3/DTS/HEVC codec playback alongside ExoPlayer)
+  implementation(libs.libvlc.all)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

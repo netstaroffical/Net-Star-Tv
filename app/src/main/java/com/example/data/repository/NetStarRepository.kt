@@ -79,21 +79,43 @@ class NetStarRepository(context: Context) {
                     val type = runCatching { ExtensionType.valueOf(ext.typeName) }
                         .getOrDefault(ExtensionType.STREMIO_ADDON)
                     if (type == ExtensionType.TORRENT_BRIDGE) {
-                        fetcher.pingBridge(ext.endpointUrl)
-                            .onSuccess { msg ->
-                                dao.upsertExtension(
-                                    ext.copy(
-                                        lastSyncedAt = System.currentTimeMillis(),
-                                        statusMessage = "Online · $msg"
+                        fetcher.fetchAndParse(
+                            rawUrl = ext.endpointUrl,
+                            preferredType = type,
+                            customName = ext.name,
+                            catalogName = ext.catalogName.ifBlank { "Bridge" },
+                            favoriteChannelIds = favChannelIds,
+                            existingExtensionId = ext.id
+                        ).onSuccess { sync ->
+                            dao.upsertExtension(sync.extension)
+                            if (sync.liveChannels.isNotEmpty()) {
+                                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
+                                dao.upsertLiveChannels(sync.liveChannels.map { it.copy(catalogName = "Others") })
+                                syncedPlaylists++
+                            }
+                            if (sync.catalogItems.isNotEmpty()) {
+                                dao.deleteAddonCatalogByProvider(sync.extension.name)
+                                dao.upsertCustomMediaList(sync.catalogItems)
+                                syncedAddons++
+                            }
+                            checkedBridges++
+                        }.onFailure {
+                            fetcher.pingBridge(ext.endpointUrl)
+                                .onSuccess { msg ->
+                                    dao.upsertExtension(
+                                        ext.copy(
+                                            lastSyncedAt = System.currentTimeMillis(),
+                                            statusMessage = "Online · $msg"
+                                        )
                                     )
-                                )
-                                checkedBridges++
-                            }
-                            .onFailure {
-                                dao.upsertExtension(
-                                    ext.copy(statusMessage = "Offline (start TorrServer or update URL)")
-                                )
-                            }
+                                    checkedBridges++
+                                }
+                                .onFailure {
+                                    dao.upsertExtension(
+                                        ext.copy(statusMessage = "Offline (start TorrServer or update URL)")
+                                    )
+                                }
+                        }
                     } else {
                         fetcher.fetchAndParse(
                             rawUrl = ext.endpointUrl,

@@ -25,14 +25,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,11 +48,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +66,7 @@ import com.example.R
 import com.example.data.model.MediaItem
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamSource
+import com.example.data.model.VideoPlayerEngine
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
@@ -84,6 +97,7 @@ fun DetailScreen(
         }
     }
 
+    var selectedEngine by remember { mutableStateOf(VideoPlayerEngine.AUTO) }
     val allSources = (item.sources + resolvedAddonStreams).distinctBy { it.url }
     val primarySource = allSources.firstOrNull()
     val downloadableSource = allSources.firstOrNull { it.isDownloadable }
@@ -245,7 +259,9 @@ fun DetailScreen(
                                             startPositionMs = resumePositionMs,
                                             artworkRes = item.backdropRes ?: item.posterRes,
                                             artworkUrl = item.backdropUrl ?: item.posterUrl,
-                                            mediaType = item.type
+                                            mediaType = item.type,
+                                            alternateSources = allSources,
+                                            preferredEngine = selectedEngine
                                         )
                                     )
                                 }
@@ -253,7 +269,7 @@ fun DetailScreen(
                         },
                         enabled = primarySource != null,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = StarlightCyan,
+                            containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = ObsidianBlack
                         ),
                         shape = RoundedCornerShape(14.dp),
@@ -284,6 +300,40 @@ fun DetailScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Download")
                     }
+                }
+                Spacer(Modifier.height(14.dp))
+                // Player Engine selector (ExoPlayer & LibVLC)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        VideoPlayerEngine.AUTO to "Auto",
+                        VideoPlayerEngine.EXO_PLAYER to "ExoPlayer",
+                        VideoPlayerEngine.LIB_VLC to "LibVLC"
+                    ).forEach { (eng, label) ->
+                        FilterChip(
+                            selected = selectedEngine == eng,
+                            onClick = { selectedEngine = eng },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                // Iconic Catalog Capabilities Bar
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconicSpecChip(Icons.Filled.Layers, "${allSources.size} Sources")
+                    IconicSpecChip(Icons.Filled.GraphicEq, "Booster 200%")
+                    IconicSpecChip(Icons.Filled.HighQuality, "4K / HD")
+                    IconicSpecChip(Icons.Filled.Audiotrack, "Multi-Audio")
+                    IconicSpecChip(Icons.Filled.AspectRatio, "6 Fit Modes")
                 }
             }
         }
@@ -345,7 +395,9 @@ fun DetailScreen(
                                     format = source.format,
                                     artworkRes = item.backdropRes ?: item.posterRes,
                                     artworkUrl = item.backdropUrl ?: item.posterUrl,
-                                    mediaType = item.type
+                                    mediaType = item.type,
+                                    alternateSources = allSources,
+                                    preferredEngine = selectedEngine
                                 )
                             )
                         }
@@ -420,6 +472,24 @@ private fun SourceRowCard(
                     tint = Color.White
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun IconicSpecChip(icon: ImageVector, label: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }

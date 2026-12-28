@@ -3,8 +3,11 @@ package com.example.ui.screens
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
 import android.os.Build
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -15,10 +18,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,13 +33,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
@@ -50,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -60,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,12 +78,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import android.view.KeyEvent
-import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -92,37 +102,95 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
+import com.example.data.model.StreamSource
+import com.example.data.model.VideoPlayerEngine
+import com.example.data.model.VideoQualityPreset
+import com.example.ui.components.AudioBoosterDialog
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.MultiAudioSubtitleDialog
+import com.example.ui.components.ScreenFitDialog
+import com.example.ui.components.SimpleTrackOption
+import com.example.ui.components.SourcesAndEngineDialog
+import com.example.ui.components.VideoQualityDialog
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ObsidianBlack
-import com.example.ui.theme.StarlightCyan
 import kotlinx.coroutines.delay
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+
+private const val MAX_AUTO_RETRIES = 5
 
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     request: PlayerLaunchRequest,
     defaultSpeed: Float,
+    defaultEngine: VideoPlayerEngine,
+    defaultAudioBoostPercent: Int,
     preferHardwareDecoder: Boolean,
+    onAudioBoostChanged: (Int) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
 
+    // Resolve starting engine: Live TV strictly defaults to ExoPlayer!
+    val initialEngine = remember(request.mediaId, request.isLive, request.preferredEngine, defaultEngine) {
+        when {
+            request.isLive -> VideoPlayerEngine.EXO_PLAYER
+            request.preferredEngine != VideoPlayerEngine.AUTO -> request.preferredEngine
+            defaultEngine != VideoPlayerEngine.AUTO -> defaultEngine
+            request.format in setOf(StreamFormat.AVI, StreamFormat.WMV, StreamFormat.FLV, StreamFormat.OGG) -> VideoPlayerEngine.LIB_VLC
+            else -> VideoPlayerEngine.EXO_PLAYER
+        }
+    }
+
+    var activeUrl by remember(request.streamUrl) { mutableStateOf(request.streamUrl) }
+    var activeSubtitle by remember(request.subtitle) { mutableStateOf(request.subtitle) }
+    var activeFormat by remember(request.format) { mutableStateOf(request.format) }
+    var activeEngine by remember(initialEngine) { mutableStateOf(initialEngine) }
+
+    val availableSources = remember(request) {
+        val base = request.alternateSources.toMutableList()
+        if (base.none { it.url == request.streamUrl }) {
+            base.add(
+                0,
+                StreamSource(
+                    id = "primary",
+                    label = request.subtitle.ifBlank { "Primary Stream" },
+                    url = request.streamUrl,
+                    quality = request.format.badge,
+                    format = request.format
+                )
+            )
+        }
+        base.distinctBy { it.url }
+    }
+
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsLocked by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryAttempt by remember { mutableIntStateOf(0) }
+    var isAutoRetrying by remember { mutableStateOf(false) }
+    var resumeTargetMs by remember(request.startPositionMs) { mutableLongStateOf(request.startPositionMs) }
+
     var currentPosMs by remember { mutableLongStateOf(request.startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isUserSeeking by remember { mutableStateOf(false) }
@@ -130,52 +198,234 @@ fun PlayerScreen(
 
     var playbackSpeed by remember { mutableFloatStateOf(defaultSpeed) }
     var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
+    var qualityPreset by remember { mutableStateOf(VideoQualityPreset.AUTO) }
+    var audioBoostPercent by remember { mutableIntStateOf(defaultAudioBoostPercent.coerceIn(100, 200)) }
     var isLandscape by remember { mutableStateOf(false) }
-    var showTracksDialog by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
-    var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
-    val playerFocusRequester = remember { FocusRequester() }
 
+    // Iconic catalog dialogs
+    var showSourcesDialog by remember { mutableStateOf(false) }
+    var showBoosterDialog by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showTracksDialog by remember { mutableStateOf(false) }
+    var showFitDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+
+    var exoTracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var vlcAudioTracks by remember { mutableStateOf<List<SimpleTrackOption>>(emptyList()) }
+    var vlcSubTracks by remember { mutableStateOf<List<SimpleTrackOption>>(emptyList()) }
+
+    val playerFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { playerFocusRequester.requestFocus() }
     }
 
-    val exoPlayer = remember(request.streamUrl) {
-        val renderersFactory = DefaultRenderersFactory(context).apply {
-            setExtensionRendererMode(
-                if (preferHardwareDecoder) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-            )
-            setEnableDecoderFallback(true)
-        }
-        ExoPlayer.Builder(context, renderersFactory)
-            .build()
-            .apply {
-                val builder = MediaItem.Builder().setUri(request.streamUrl)
-                when (request.format) {
-                    StreamFormat.HLS -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-                    StreamFormat.DASH -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
-                    StreamFormat.SMOOTH -> builder.setMimeType(MimeTypes.APPLICATION_SS)
-                    StreamFormat.RTSP -> builder.setMimeType(MimeTypes.APPLICATION_RTSP)
-                    else -> {}
-                }
-                setMediaItem(builder.build())
-                setPlaybackSpeed(defaultSpeed)
-                if (request.startPositionMs > 0L && !request.isLive) {
-                    seekTo(request.startPositionMs)
-                }
-                playWhenReady = true
-                prepare()
+    // Build ExoPlayer when activeEngine == EXO_PLAYER (tuned for buffer-free adaptive streaming & low-network retries)
+    val exoPlayer = remember(activeUrl, activeEngine) {
+        if (activeEngine != VideoPlayerEngine.EXO_PLAYER) null
+        else {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent("NetStar/1.0 (Android; TV)")
+                .setConnectTimeoutMs(20_000)
+                .setReadTimeoutMs(25_000)
+                .setAllowCrossProtocolRedirects(true)
+            val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 20_000,
+                    /* maxBufferMs = */ 60_000,
+                    /* bufferForPlaybackMs = */ if (request.isLive) 1_500 else 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_500
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val renderersFactory = DefaultRenderersFactory(context).apply {
+                setExtensionRendererMode(
+                    if (preferHardwareDecoder) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                )
+                setEnableDecoderFallback(true)
             }
+            ExoPlayer.Builder(context, renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
+                .build()
+                .apply {
+                    val builder = MediaItem.Builder().setUri(activeUrl)
+                    when (activeFormat) {
+                        StreamFormat.HLS -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                        StreamFormat.DASH -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+                        StreamFormat.SMOOTH -> builder.setMimeType(MimeTypes.APPLICATION_SS)
+                        StreamFormat.RTSP -> builder.setMimeType(MimeTypes.APPLICATION_RTSP)
+                        else -> {}
+                    }
+                    setMediaItem(builder.build())
+                    setPlaybackSpeed(playbackSpeed)
+                    if (resumeTargetMs > 0L && !request.isLive) seekTo(resumeTargetMs)
+                    playWhenReady = true
+                    prepare()
+                }
+        }
     }
 
-    // Manage immersive system bars & restore orientation on exit
+    // Hardware LoudnessEnhancer attached to ExoPlayer audio session for real 100-200% audio boost
+    var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            runCatching { loudnessEnhancer?.release() }
+            loudnessEnhancer = null
+        }
+    }
+    LaunchedEffect(exoPlayer, audioBoostPercent) {
+        if (exoPlayer != null) {
+            val sessionId = exoPlayer.audioSessionId
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                runCatching {
+                    val enh = loudnessEnhancer ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+                    val gainMb = ((audioBoostPercent - 100) * 14).coerceIn(0, 1400)
+                    enh.setTargetGain(gainMb)
+                    enh.enabled = audioBoostPercent > 100
+                }
+            }
+        }
+    }
+
+    // Build LibVLC when activeEngine == LIB_VLC
+    val libVlcHolder = remember(activeUrl, activeEngine) {
+        if (activeEngine != VideoPlayerEngine.LIB_VLC) null
+        else {
+            val options = arrayListOf(
+                "--network-caching=2500",
+                "--live-caching=2000",
+                "--file-caching=1500",
+                "--http-reconnect",
+                "--clock-jitter=0",
+                "--clock-synchro=0",
+                "--drop-late-frames",
+                "--skip-frames"
+            )
+            val libVlc = LibVLC(context, options)
+            val mp = VlcMediaPlayer(libVlc)
+            val media = Media(libVlc, Uri.parse(activeUrl)).apply {
+                setHWDecoderEnabled(preferHardwareDecoder, false)
+                addOption(":network-caching=2500")
+                addOption(":http-reconnect")
+            }
+            mp.media = media
+            media.release()
+            mp.setRate(playbackSpeed)
+            mp.volume = audioBoostPercent.coerceIn(0, 200)
+            Pair(libVlc, mp)
+        }
+    }
+
+    LaunchedEffect(libVlcHolder, audioBoostPercent) {
+        libVlcHolder?.second?.volume = audioBoostPercent.coerceIn(0, 200)
+    }
+
+    // Apply ExoPlayer quality cap
+    LaunchedEffect(exoPlayer, qualityPreset) {
+        if (exoPlayer != null) {
+            val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            if (qualityPreset == VideoQualityPreset.AUTO) {
+                builder.clearVideoSizeConstraints()
+            } else {
+                builder.setMaxVideoSize(qualityPreset.maxWidth, qualityPreset.maxHeight)
+            }
+            exoPlayer.trackSelectionParameters = builder.build()
+        }
+    }
+
+    // Apply LibVLC video scale mode
+    LaunchedEffect(libVlcHolder, aspectMode) {
+        libVlcHolder?.second?.videoScale = when (aspectMode) {
+            AspectRatioMode.FIT -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+            AspectRatioMode.FILL -> VlcMediaPlayer.ScaleType.SURFACE_FILL
+            AspectRatioMode.ZOOM -> VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+            AspectRatioMode.RATIO_16_9 -> VlcMediaPlayer.ScaleType.SURFACE_16_9
+            AspectRatioMode.RATIO_4_3 -> VlcMediaPlayer.ScaleType.SURFACE_4_3
+            AspectRatioMode.STRETCH -> VlcMediaPlayer.ScaleType.SURFACE_FILL
+        }
+    }
+
+    fun getCurrentPosition(): Long = when {
+        exoPlayer != null -> exoPlayer.currentPosition.coerceAtLeast(0L)
+        libVlcHolder != null -> libVlcHolder.second.time.coerceAtLeast(0L)
+        else -> currentPosMs
+    }
+
+    fun getDuration(): Long = when {
+        exoPlayer != null -> exoPlayer.duration.coerceAtLeast(0L)
+        libVlcHolder != null -> libVlcHolder.second.length.coerceAtLeast(0L)
+        else -> durationMs
+    }
+
+    fun togglePlayPause() {
+        exoPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
+        libVlcHolder?.second?.let { if (it.isPlaying) it.pause() else it.play() }
+    }
+
+    fun seekToMs(targetMs: Long) {
+        val safe = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
+        exoPlayer?.seekTo(safe)
+        libVlcHolder?.second?.time = safe
+        currentPosMs = safe
+    }
+
+    fun reloadCurrentPlayback() {
+        isBuffering = true
+        errorMessage = null
+        val savedPos = getCurrentPosition()
+        resumeTargetMs = savedPos
+        exoPlayer?.let {
+            it.prepare()
+            if (!request.isLive && savedPos > 1000L) it.seekTo(savedPos)
+            it.play()
+        }
+        libVlcHolder?.second?.let { mp ->
+            val media = Media(libVlcHolder.first, Uri.parse(activeUrl)).apply {
+                setHWDecoderEnabled(preferHardwareDecoder, false)
+                addOption(":network-caching=3500")
+                addOption(":http-reconnect")
+            }
+            mp.media = media
+            media.release()
+            mp.play()
+            if (!request.isLive && savedPos > 1000L) mp.time = savedPos
+        }
+    }
+
+    // Automatic retry in low network (exponential backoff up to 5 attempts)
+    LaunchedEffect(isAutoRetrying, retryAttempt) {
+        if (isAutoRetrying && retryAttempt in 1..MAX_AUTO_RETRIES) {
+            val delayMs = when (retryAttempt) {
+                1 -> 2000L
+                2 -> 3000L
+                3 -> 5000L
+                4 -> 8000L
+                else -> 10000L
+            }
+            delay(delayMs)
+            reloadCurrentPlayback()
+            isAutoRetrying = false
+        }
+    }
+
+    // Immersive system bars
     DisposableEffect(Unit) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
 
+    // ExoPlayer listener & lifecycle
+    DisposableEffect(exoPlayer) {
+        if (exoPlayer == null) return@DisposableEffect onDispose {}
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -185,61 +435,193 @@ fun PlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
+                    isAutoRetrying = false
+                    retryAttempt = 0
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                currentTracks = tracks
+                exoTracks = tracks
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                errorMessage = error.localizedMessage ?: "Unable to play this stream format"
+                if (retryAttempt < MAX_AUTO_RETRIES) {
+                    retryAttempt++
+                    isAutoRetrying = true
+                    errorMessage = null
+                } else {
+                    errorMessage = error.localizedMessage ?: "Low network or unsupported format — try LibVLC"
+                }
             }
         }
         exoPlayer.addListener(listener)
-
         onDispose {
             onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
-    // Handle back cleanly with progress save
+    // LibVLC listener & lifecycle
+    DisposableEffect(libVlcHolder) {
+        if (libVlcHolder == null) return@DisposableEffect onDispose {}
+        val (libVlc, mp) = libVlcHolder
+        mp.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.Playing -> {
+                    isPlaying = true
+                    isBuffering = false
+                    errorMessage = null
+                    isAutoRetrying = false
+                    retryAttempt = 0
+                }
+                VlcMediaPlayer.Event.Paused -> isPlaying = false
+                VlcMediaPlayer.Event.Buffering -> {
+                    isBuffering = event.buffering < 99f
+                }
+                VlcMediaPlayer.Event.LengthChanged -> {
+                    durationMs = event.lengthChanged.coerceAtLeast(0L)
+                }
+                VlcMediaPlayer.Event.TimeChanged -> {
+                    if (!isUserSeeking) {
+                        currentPosMs = event.timeChanged.coerceAtLeast(0L)
+                        if (durationMs > 0L) {
+                            seekSliderValue = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                    }
+                }
+                VlcMediaPlayer.Event.EncounteredError -> {
+                    isBuffering = false
+                    if (retryAttempt < MAX_AUTO_RETRIES) {
+                        retryAttempt++
+                        isAutoRetrying = true
+                    } else {
+                        errorMessage = "LibVLC failed to load stream — check link or switch engine"
+                    }
+                }
+            }
+        }
+        onDispose {
+            onSaveProgress(mp.time.coerceAtLeast(0L), mp.length.coerceAtLeast(0L))
+            mp.stop()
+            mp.detachViews()
+            mp.release()
+            libVlc.release()
+        }
+    }
+
     BackHandler {
-        onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+        onSaveProgress(getCurrentPosition(), getDuration())
         onBack()
     }
 
-    // Poll playback position & periodically persist continue watching
-    LaunchedEffect(exoPlayer) {
+    // Poll position & persist Continue Watching
+    LaunchedEffect(exoPlayer, libVlcHolder) {
         var tick = 0
         while (true) {
             if (!isUserSeeking) {
-                currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                currentPosMs = getCurrentPosition()
+                durationMs = getDuration()
                 if (durationMs > 0L) {
                     seekSliderValue = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                 }
             }
             tick++
-            if (tick % 8 == 0 && !request.isLive && exoPlayer.isPlaying) {
-                onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+            if (tick % 8 == 0 && !request.isLive && isPlaying) {
+                onSaveProgress(getCurrentPosition(), getDuration())
             }
             delay(500L)
         }
     }
 
-    // Auto-hide controls after 4 seconds while playing
+    // Refresh LibVLC audio/subtitle track list when dialog opens
+    LaunchedEffect(showTracksDialog, libVlcHolder) {
+        if (showTracksDialog && libVlcHolder != null) {
+            val mp = libVlcHolder.second
+            val currentAudio = mp.audioTrack
+            vlcAudioTracks = mp.audioTracks?.filter { it.id != -1 }?.map {
+                SimpleTrackOption(
+                    id = it.id.toString(),
+                    label = it.name ?: "Audio ${it.id}",
+                    isSelected = it.id == currentAudio
+                )
+            } ?: emptyList()
+            val currentSub = mp.spuTrack
+            vlcSubTracks = mp.spuTracks?.filter { it.id != -1 }?.map {
+                SimpleTrackOption(
+                    id = it.id.toString(),
+                    label = it.name ?: "Subtitle ${it.id}",
+                    isSelected = it.id == currentSub
+                )
+            } ?: emptyList()
+        }
+    }
+
+    // Auto-hide controls after 4s while playing
     LaunchedEffect(controlsVisible, isPlaying, controlsLocked) {
         if (controlsVisible && isPlaying && !controlsLocked) {
             delay(4000L)
             controlsVisible = false
         }
+    }
+
+    // Dialogs
+    if (showSourcesDialog) {
+        SourcesAndEngineDialog(
+            currentUrl = activeUrl,
+            currentEngine = activeEngine,
+            isLive = request.isLive,
+            sources = availableSources,
+            onSelectEngine = { engine ->
+                resumeTargetMs = getCurrentPosition()
+                activeEngine = engine
+                retryAttempt = 0
+                isAutoRetrying = false
+                errorMessage = null
+                showSourcesDialog = false
+            },
+            onSelectSource = { src ->
+                resumeTargetMs = 0L
+                activeUrl = src.url
+                activeSubtitle = "${src.label} · ${src.quality}"
+                activeFormat = src.format
+                retryAttempt = 0
+                isAutoRetrying = false
+                errorMessage = null
+                showSourcesDialog = false
+            },
+            onDismiss = { showSourcesDialog = false }
+        )
+    }
+
+    if (showBoosterDialog) {
+        AudioBoosterDialog(
+            boostPercent = audioBoostPercent,
+            onBoostChange = { pct ->
+                audioBoostPercent = pct
+                onAudioBoostChanged(pct)
+            },
+            onDismiss = { showBoosterDialog = false }
+        )
+    }
+
+    if (showQualityDialog) {
+        VideoQualityDialog(
+            selectedQuality = qualityPreset,
+            engine = activeEngine,
+            onSelectQuality = { qualityPreset = it },
+            onDismiss = { showQualityDialog = false }
+        )
+    }
+
+    if (showFitDialog) {
+        ScreenFitDialog(
+            selectedMode = aspectMode,
+            onSelectMode = { aspectMode = it },
+            onDismiss = { showFitDialog = false }
+        )
     }
 
     if (showSpeedDialog) {
@@ -258,14 +640,15 @@ fun PlayerScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     playbackSpeed = spd
-                                    exoPlayer.setPlaybackSpeed(spd)
+                                    exoPlayer?.setPlaybackSpeed(spd)
+                                    libVlcHolder?.second?.setRate(spd)
                                     showSpeedDialog = false
                                 }
                         ) {
                             Text(
                                 text = "${spd}x${if (spd == 1.0f) " (Normal)" else ""}",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = if (selected) StarlightCyan else Color.White,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                             )
                         }
@@ -279,26 +662,69 @@ fun PlayerScreen(
     }
 
     if (showTracksDialog) {
-        TrackSelectorDialog(
-            tracks = currentTracks,
-            onSelectGroupTrack = { group, trackIndex ->
-                val params = exoPlayer.trackSelectionParameters.buildUpon()
-                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
-                    .build()
-                exoPlayer.trackSelectionParameters = params
+        val audioOpts = if (activeEngine == VideoPlayerEngine.EXO_PLAYER) {
+            exoTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.mapIndexed { idx, grp ->
+                val fmt = grp.getTrackFormat(0)
+                val lbl = listOfNotNull(fmt.language?.uppercase(), fmt.label).joinToString(" · ")
+                    .ifBlank { "Audio Track ${idx + 1}" }
+                SimpleTrackOption("exo_a_$idx", lbl, grp.isTrackSelected(0))
+            }
+        } else vlcAudioTracks
+
+        val subOpts = if (activeEngine == VideoPlayerEngine.EXO_PLAYER) {
+            exoTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.mapIndexed { idx, grp ->
+                val fmt = grp.getTrackFormat(0)
+                val lbl = listOfNotNull(fmt.label, fmt.language?.uppercase()).joinToString(" · ")
+                    .ifBlank { "Subtitle ${idx + 1}" }
+                SimpleTrackOption("exo_s_$idx", lbl, grp.isTrackSelected(0))
+            }
+        } else vlcSubTracks
+
+        MultiAudioSubtitleDialog(
+            audioTracks = audioOpts,
+            subtitleTracks = subOpts,
+            onSelectAudio = { id ->
+                if (activeEngine == VideoPlayerEngine.EXO_PLAYER && exoPlayer != null) {
+                    val idx = id.removePrefix("exo_a_").toIntOrNull() ?: return@MultiAudioSubtitleDialog
+                    val grp = exoTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.getOrNull(idx)
+                        ?: return@MultiAudioSubtitleDialog
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, 0))
+                        .build()
+                } else if (libVlcHolder != null) {
+                    id.toIntOrNull()?.let { libVlcHolder.second.setAudioTrack(it) }
+                }
                 showTracksDialog = false
             },
-            onDisableTextTracks = {
-                val params = exoPlayer.trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    .build()
-                exoPlayer.trackSelectionParameters = params
+            onSelectSubtitle = { id ->
+                if (activeEngine == VideoPlayerEngine.EXO_PLAYER && exoPlayer != null) {
+                    val idx = id.removePrefix("exo_s_").toIntOrNull() ?: return@MultiAudioSubtitleDialog
+                    val grp = exoTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.getOrNull(idx)
+                        ?: return@MultiAudioSubtitleDialog
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, 0))
+                        .build()
+                } else if (libVlcHolder != null) {
+                    id.toIntOrNull()?.let { libVlcHolder.second.setSpuTrack(it) }
+                }
+                showTracksDialog = false
+            },
+            onDisableSubtitles = {
+                if (activeEngine == VideoPlayerEngine.EXO_PLAYER && exoPlayer != null) {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                } else {
+                    libVlcHolder?.second?.setSpuTrack(-1)
+                }
                 showTracksDialog = false
             },
             onDismiss = { showTracksDialog = false }
         )
     }
 
+    // Root Video Surface + Controls
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -311,24 +737,24 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        togglePlayPause()
                         controlsVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        exoPlayer.play()
+                        exoPlayer?.play(); libVlcHolder?.second?.play()
                         controlsVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                        exoPlayer.pause()
+                        exoPlayer?.pause(); libVlcHolder?.second?.pause()
                         controlsVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT,
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (!request.isLive) {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            seekToMs(getCurrentPosition() - 10_000L)
                             controlsVisible = true
                         }
                         true
@@ -336,8 +762,7 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (!request.isLive) {
-                            val target = exoPlayer.currentPosition + 10_000L
-                            exoPlayer.seekTo(if (durationMs > 0) target.coerceAtMost(durationMs) else target)
+                            seekToMs(getCurrentPosition() + 10_000L)
                             controlsVisible = true
                         }
                         true
@@ -357,43 +782,85 @@ fun PlayerScreen(
                 controlsVisible = !controlsVisible
             }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    keepScreenOn = true
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            update = { view ->
-                view.resizeMode = when (aspectMode) {
-                    AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // Buffering Indicator
-        if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(
-                color = StarlightCyan,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(48.dp)
+        // Video Rendering Surface (ExoPlayer or LibVLC)
+        if (exoPlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        keepScreenOn = true
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { view ->
+                    view.resizeMode = when (aspectMode) {
+                        AspectRatioMode.FIT, AspectRatioMode.RATIO_16_9, AspectRatioMode.RATIO_4_3 ->
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        AspectRatioMode.FILL, AspectRatioMode.STRETCH ->
+                            AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        AspectRatioMode.ZOOM ->
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (libVlcHolder != null) {
+            AndroidView(
+                factory = { ctx ->
+                    VLCVideoLayout(ctx).apply {
+                        keepScreenOn = true
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        libVlcHolder.second.attachViews(this, null, false, false)
+                        libVlcHolder.second.play()
+                        if (resumeTargetMs > 0L && !request.isLive) {
+                            libVlcHolder.second.time = resumeTargetMs
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
         }
 
-        // Error State Overlay
+        // Buffering / Low-Network Auto-Retry Indicator
+        if ((isBuffering || isAutoRetrying) && errorMessage == null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                )
+                if (isAutoRetrying) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ObsidianBlack.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "Low network — auto-retrying ($retryAttempt/$MAX_AUTO_RETRIES)...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Error Overlay with Retry + Switch Engine fallback
         if (errorMessage != null) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = ObsidianBlack.copy(alpha = 0.92f),
+                color = ObsidianBlack.copy(alpha = 0.94f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -411,21 +878,34 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                errorMessage = null
-                                isBuffering = true
-                                exoPlayer.prepare()
-                                exoPlayer.play()
+                                retryAttempt = 0
+                                reloadCurrentPlayback()
                             }
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Retry")
                         }
-                        TextButton(onClick = onBack) { Text("Close") }
+                        OutlinedButton(
+                            onClick = {
+                                val nextEngine = if (activeEngine == VideoPlayerEngine.EXO_PLAYER) {
+                                    VideoPlayerEngine.LIB_VLC
+                                } else {
+                                    VideoPlayerEngine.EXO_PLAYER
+                                }
+                                resumeTargetMs = getCurrentPosition()
+                                retryAttempt = 0
+                                errorMessage = null
+                                activeEngine = nextEngine
+                            }
+                        ) {
+                            Text(if (activeEngine == VideoPlayerEngine.EXO_PLAYER) "Try LibVLC" else "Try ExoPlayer")
+                        }
                     }
+                    TextButton(onClick = onBack) { Text("Close") }
                 }
             }
         }
@@ -445,7 +925,7 @@ fun PlayerScreen(
                             0.0f to ObsidianBlack.copy(alpha = 0.85f),
                             0.3f to ObsidianBlack.copy(alpha = 0.25f),
                             0.7f to ObsidianBlack.copy(alpha = 0.25f),
-                            1.0f to ObsidianBlack.copy(alpha = 0.92f)
+                            1.0f to ObsidianBlack.copy(alpha = 0.94f)
                         )
                     )
                     .safeDrawingPadding()
@@ -464,7 +944,7 @@ fun PlayerScreen(
                                 .clip(CircleShape)
                                 .background(ObsidianBlack.copy(alpha = 0.75f))
                         ) {
-                            Icon(Icons.Filled.Lock, contentDescription = "Unlock player controls", tint = StarlightCyan)
+                            Icon(Icons.Filled.Lock, contentDescription = "Unlock player controls", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 } else {
@@ -478,7 +958,7 @@ fun PlayerScreen(
                     ) {
                         IconButton(
                             onClick = {
-                                onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                                onSaveProgress(getCurrentPosition(), getDuration())
                                 onBack()
                             },
                             modifier = Modifier.testTag("player_back_button")
@@ -488,20 +968,25 @@ fun PlayerScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
                                     text = request.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (request.isLive) LivePulseBadge()
-                                else FormatBadge(text = request.format.badge)
+                                else FormatBadge(text = activeFormat.badge)
+                                FormatBadge(
+                                    text = if (activeEngine == VideoPlayerEngine.EXO_PLAYER) "EXO" else "VLC",
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
                             }
                             Text(
-                                text = request.subtitle,
+                                text = activeSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -521,7 +1006,7 @@ fun PlayerScreen(
                     ) {
                         if (!request.isLive) {
                             IconButton(
-                                onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                                onClick = { seekToMs(getCurrentPosition() - 10_000L) },
                                 modifier = Modifier.size(56.dp)
                             ) {
                                 Icon(
@@ -533,13 +1018,11 @@ fun PlayerScreen(
                             }
                         }
                         IconButton(
-                            onClick = {
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            },
+                            onClick = { togglePlayPause() },
                             modifier = Modifier
                                 .size(70.dp)
                                 .clip(CircleShape)
-                                .background(StarlightCyan.copy(alpha = 0.92f))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.94f))
                                 .testTag("player_play_pause_button")
                         ) {
                             Icon(
@@ -551,10 +1034,7 @@ fun PlayerScreen(
                         }
                         if (!request.isLive) {
                             IconButton(
-                                onClick = {
-                                    val target = exoPlayer.currentPosition + 10_000L
-                                    exoPlayer.seekTo(if (durationMs > 0) target.coerceAtMost(durationMs) else target)
-                                },
+                                onClick = { seekToMs(getCurrentPosition() + 10_000L) },
                                 modifier = Modifier.size(56.dp)
                             ) {
                                 Icon(
@@ -567,23 +1047,21 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom Scrubber & Quick Tool Controls
+                    // Bottom Scrubber + Iconic Catalog Controls (Sources, Booster, Quality, Multi-Audio, Fit, Speed, Rotate, PiP)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(vertical = 8.dp)
                     ) {
                         if (!request.isLive) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = formatDurationMs(currentPosMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
-                                )
+                                Text(formatDurationMs(currentPosMs), style = MaterialTheme.typography.labelSmall, color = Color.White)
                                 Slider(
                                     value = seekSliderValue,
                                     onValueChange = { value ->
@@ -592,76 +1070,98 @@ fun PlayerScreen(
                                         currentPosMs = (value * durationMs).toLong()
                                     },
                                     onValueChangeFinished = {
-                                        if (durationMs > 0L) {
-                                            exoPlayer.seekTo((seekSliderValue * durationMs).toLong())
-                                        }
+                                        if (durationMs > 0L) seekToMs((seekSliderValue * durationMs).toLong())
                                         isUserSeeking = false
                                     },
                                     colors = SliderDefaults.colors(
-                                        thumbColor = StarlightCyan,
-                                        activeTrackColor = StarlightCyan,
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
                                         inactiveTrackColor = Color.White.copy(alpha = 0.28f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(horizontal = 8.dp)
                                 )
-                                Text(
-                                    text = formatDurationMs(durationMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White
-                                )
+                                Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White)
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            PlayerToolChip(
-                                icon = Icons.Filled.Speed,
-                                label = "${playbackSpeed}x",
-                                onClick = { showSpeedDialog = true }
-                            )
-                            PlayerToolChip(
-                                icon = Icons.Filled.AspectRatio,
-                                label = aspectMode.label,
-                                onClick = {
-                                    val modes = AspectRatioMode.entries
-                                    aspectMode = modes[(aspectMode.ordinal + 1) % modes.size]
-                                }
-                            )
-                            PlayerToolChip(
-                                icon = Icons.Filled.ClosedCaption,
-                                label = "Tracks",
-                                onClick = { showTracksDialog = true }
-                            )
-                            PlayerToolChip(
-                                icon = Icons.Filled.ScreenRotation,
-                                label = if (isLandscape) "Portrait" else "Rotate",
-                                onClick = {
-                                    isLandscape = !isLandscape
-                                    activity?.requestedOrientation = if (isLandscape) {
-                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                    }
-                                }
-                            )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                            item {
                                 PlayerToolChip(
-                                    icon = Icons.Filled.PictureInPictureAlt,
-                                    label = "PiP",
+                                    icon = Icons.Filled.Layers,
+                                    label = "Sources (${availableSources.size})",
+                                    onClick = { showSourcesDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.GraphicEq,
+                                    label = "Boost $audioBoostPercent%",
+                                    highlighted = audioBoostPercent > 100,
+                                    onClick = { showBoosterDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.HighQuality,
+                                    label = qualityPreset.label,
+                                    onClick = { showQualityDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.Audiotrack,
+                                    label = "Audio/Sub",
+                                    onClick = { showTracksDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.AspectRatio,
+                                    label = aspectMode.label,
+                                    onClick = { showFitDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.Speed,
+                                    label = "${playbackSpeed}x",
+                                    onClick = { showSpeedDialog = true }
+                                )
+                            }
+                            item {
+                                PlayerToolChip(
+                                    icon = Icons.Filled.ScreenRotation,
+                                    label = if (isLandscape) "Portrait" else "Rotate",
                                     onClick = {
-                                        runCatching {
-                                            val params = PictureInPictureParams.Builder()
-                                                .setAspectRatio(Rational(16, 9))
-                                                .build()
-                                            activity.enterPictureInPictureMode(params)
+                                        isLandscape = !isLandscape
+                                        activity?.requestedOrientation = if (isLandscape) {
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        } else {
+                                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                                         }
                                     }
                                 )
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                                item {
+                                    PlayerToolChip(
+                                        icon = Icons.Filled.PictureInPictureAlt,
+                                        label = "PiP",
+                                        onClick = {
+                                            runCatching {
+                                                val params = PictureInPictureParams.Builder()
+                                                    .setAspectRatio(Rational(16, 9))
+                                                    .build()
+                                                activity.enterPictureInPictureMode(params)
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -673,76 +1173,40 @@ fun PlayerScreen(
 
 @Composable
 private fun PlayerToolChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
+    highlighted: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = ObsidianBlack.copy(alpha = 0.45f),
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
+        else ObsidianBlack.copy(alpha = 0.56f),
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f)
+        ),
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(16.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (highlighted) MaterialTheme.colorScheme.primary else Color.White,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (highlighted) MaterialTheme.colorScheme.primary else Color.White,
+                maxLines = 1
+            )
         }
     }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun TrackSelectorDialog(
-    tracks: Tracks,
-    onSelectGroupTrack: (Tracks.Group, Int) -> Unit,
-    onDisableTextTracks: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Audio & Subtitle Tracks") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Audio", style = MaterialTheme.typography.labelLarge, color = StarlightCyan)
-                if (audioGroups.isEmpty()) {
-                    Text("Default stream audio active", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    audioGroups.forEachIndexed { idx, group ->
-                        val fmt = group.getTrackFormat(0)
-                        val label = fmt.language ?: fmt.label ?: "Audio Track ${idx + 1}"
-                        TextButton(onClick = { onSelectGroupTrack(group, 0) }) {
-                            Text(if (group.isTrackSelected(0)) "✓ $label" else label)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text("Subtitles", style = MaterialTheme.typography.labelLarge, color = StarlightCyan)
-                TextButton(onClick = onDisableTextTracks) {
-                    Text("Off")
-                }
-                if (textGroups.isEmpty()) {
-                    Text("No embedded subtitle tracks in this stream", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    textGroups.forEachIndexed { idx, group ->
-                        val fmt = group.getTrackFormat(0)
-                        val label = fmt.label ?: fmt.language ?: "Subtitle ${idx + 1}"
-                        TextButton(onClick = { onSelectGroupTrack(group, 0) }) {
-                            Text(if (group.isTrackSelected(0)) "✓ $label" else label)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
 }

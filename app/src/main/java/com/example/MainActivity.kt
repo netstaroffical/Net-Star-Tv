@@ -320,6 +320,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
             isSyncing = uiState.isSyncingExtension,
             lastSyncedLabel = lastSyncedLabel,
             onSaveProfileName = viewModel::setProfileName,
+            onSelectProfile = viewModel::selectProfile,
+            onAddProfile = viewModel::addProfile,
+            onDeleteProfile = viewModel::deleteProfile,
+            onUpdateProfileAvatar = viewModel::updateProfileAvatar,
             onAutoReloadChange = viewModel::setAutoReloadEnabled,
             onReloadNow = { viewModel.syncAllEnabledSources(showFeedback = true) },
             onOpenSettings = {
@@ -643,6 +647,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     val msg = VpnLauncher.launchOneTouchVpn(context, uiState.settings.preferredVpnPackage)
                                     viewModel.emitFeedback(msg)
                                 },
+                                onPreferredEngineChange = viewModel::setPreferredPlayerEngine,
                                 onHwDecoderChange = viewModel::setPreferHardwareDecoder,
                                 onWifiOnlyChange = viewModel::setWifiOnlyDownloads,
                                 onClearContinueWatching = viewModel::clearAllContinueWatching
@@ -715,7 +720,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 PlayerScreen(
                                     request = req,
                                     defaultSpeed = uiState.settings.defaultPlaybackSpeed,
+                                    defaultEngine = uiState.settings.preferredPlayerEngine,
+                                    defaultAudioBoostPercent = uiState.settings.defaultAudioBoostPercent,
                                     preferHardwareDecoder = uiState.settings.preferHardwareDecoder,
+                                    onAudioBoostChanged = viewModel::setDefaultAudioBoostPercent,
                                     onSaveProgress = { pos, dur ->
                                         viewModel.savePlaybackProgress(req, pos, dur)
                                     },
