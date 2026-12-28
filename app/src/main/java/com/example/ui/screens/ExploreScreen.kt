@@ -1,0 +1,494 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ExtensionEntity
+import com.example.data.model.ExtensionType
+import com.example.ui.components.FormatBadge
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.ShieldEmerald
+import com.example.ui.theme.StarlightCyan
+import com.example.ui.theme.StellarViolet
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExploreScreen(
+    extensions: List<ExtensionEntity>,
+    isSyncing: Boolean,
+    torrentBridgeUrl: String,
+    adBlockEnabled: Boolean,
+    onAddOrSyncExtension: (url: String, type: ExtensionType, customName: String?) -> Unit,
+    onToggleExtension: (id: String, enabled: Boolean) -> Unit,
+    onDeleteExtension: (id: String) -> Unit,
+    onOpenWebBridge: () -> Unit,
+    onOpenQuickPlay: () -> Unit,
+    onTestBridge: (String) -> Unit
+) {
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    if (showAddDialog) {
+        AddExtensionDialog(
+            onDismiss = { showAddDialog = false },
+            onSubmit = { url, type, name ->
+                onAddOrSyncExtension(url, type, name)
+                showAddDialog = false
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBlack),
+        contentPadding = PaddingValues(bottom = 110.dp)
+    ) {
+        item(key = "explore_header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Extensions & Bridges",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "CloudStream repos, Stremio addons, M3U & Torrent bridges",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = { showAddDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("add_extension_button")
+                    ) {
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = ObsidianBlack,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+            }
+        }
+
+        // Featured Bridges Cards
+        item(key = "bridges_grid") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, StarlightCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenWebBridge)
+                        .testTag("open_web_extractor_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(StarlightCyan.copy(alpha = 0.16f))
+                        ) {
+                            Icon(Icons.Filled.Language, contentDescription = null, tint = StarlightCyan)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("Web Bridge", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Browse sites with Ad-Block & detect video streams.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(
+                                Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = if (adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (adBlockEnabled) "Ad-Block ON" else "Ad-Block OFF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, StellarViolet.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenQuickPlay)
+                        .testTag("open_torrent_bridge_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(StellarViolet.copy(alpha = 0.18f))
+                        ) {
+                            Icon(Icons.Filled.Link, contentDescription = null, tint = StellarViolet)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text("Torrent / URL", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Launch magnet: links or direct MP4/MKV/HLS streams.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = torrentBridgeUrl.removePrefix("http://").removePrefix("https://"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StellarViolet,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Torrent Bridge Health Bar
+        item(key = "bridge_ping") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Hub, contentDescription = null, tint = StellarViolet)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("TorrServer HTTP Bridge", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = torrentBridgeUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(onClick = { onTestBridge(torrentBridgeUrl) }) {
+                        Text("Ping")
+                    }
+                }
+            }
+        }
+
+        // Installed Extensions List
+        item(key = "installed_header") {
+            SectionHeader(
+                title = "Installed Extensions (${extensions.size})",
+                subtitle = "Toggle, sync manifests, or remove custom sources",
+                modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+            )
+        }
+
+        items(extensions, key = { it.id }) { ext ->
+            val extType = runCatching { ExtensionType.valueOf(ext.typeName) }.getOrDefault(ExtensionType.STREMIO_ADDON)
+            ExtensionRowCard(
+                extension = ext,
+                typeLabel = extType.label,
+                onToggle = { enabled -> onToggleExtension(ext.id, enabled) },
+                onSync = if (!ext.endpointUrl.startsWith("builtin://")) {
+                    { onAddOrSyncExtension(ext.endpointUrl, extType, ext.name) }
+                } else null,
+                onDelete = if (!ext.id.startsWith("ext_builtin_")) {
+                    { onDeleteExtension(ext.id) }
+                } else null,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+            )
+        }
+
+        // Supported Formats Matrix
+        item(key = "formats_header") {
+            SectionHeader(
+                title = "Universal Format Engine",
+                subtitle = "Built on Android Media3 ExoPlayer",
+                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
+            )
+        }
+
+        item(key = "formats_chips") {
+            val formats = listOf("HLS .m3u8", "DASH .mpd", "Smooth .ism", "RTSP", "MP4", "MKV", "WebM", "MOV", "AVI", "MPEG-TS", "FLV", "SRT / VTT", "Magnet Bridge")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
+                formats.forEach { fmt ->
+                    FormatBadge(
+                        text = fmt,
+                        contentColor = if (fmt.contains("Magnet")) StellarViolet else StarlightCyan
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtensionRowCard(
+    extension: ExtensionEntity,
+    typeLabel: String,
+    onToggle: (Boolean) -> Unit,
+    onSync: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Icon(Icons.Filled.Extension, contentDescription = null, tint = StarlightCyan)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = extension.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        FormatBadge(text = typeLabel, contentColor = StellarViolet)
+                        Text(
+                            text = "v${extension.version}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = extension.isEnabled,
+                    onCheckedChange = onToggle
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = extension.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = extension.statusMessage,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShieldEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row {
+                    if (onSync != null) {
+                        IconButton(onClick = onSync) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = "Sync ${extension.name}",
+                                tint = StarlightCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    if (onDelete != null) {
+                        IconButton(onClick = onDelete) {
+                            Icon(
+                                Icons.Filled.DeleteOutline,
+                                contentDescription = "Remove ${extension.name}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddExtensionDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (url: String, type: ExtensionType, customName: String?) -> Unit
+) {
+    var selectedType by remember { mutableStateOf(ExtensionType.STREMIO_ADDON) }
+    var url by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Extension or Bridge") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Paste a Stremio addon manifest.json, CloudStream repo JSON, M3U playlist URL, or HTTP bridge endpoint.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ExtensionType.entries.forEach { type ->
+                        FilterChip(
+                            selected = selectedType == type,
+                            onClick = { selectedType = type },
+                            label = { Text(type.label, maxLines = 1) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Manifest / Repo / Playlist URL") },
+                    placeholder = { Text("https://.../manifest.json") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("extension_url_input")
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Display Name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(url.trim(), selectedType, name.trim().ifBlank { null }) },
+                enabled = url.isNotBlank(),
+                modifier = Modifier.testTag("extension_submit_button")
+            ) {
+                Text("Fetch & Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

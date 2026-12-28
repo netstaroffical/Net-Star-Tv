@@ -1,0 +1,6 @@
+{
+  "name": "Net Star",
+  "description": "Dark Material 3 streaming hub for live TV, movies, web episodes, torrent bridges, custom extensions, offline downloads, and ad-blocking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
