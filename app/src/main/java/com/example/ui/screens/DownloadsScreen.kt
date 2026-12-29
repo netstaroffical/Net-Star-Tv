@@ -75,7 +75,7 @@ fun DownloadsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "downloads_header") {
@@ -88,7 +88,7 @@ fun DownloadsScreen(
                 Text(
                     text = "Offline Downloads",
                     style = MaterialTheme.typography.displaySmall,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     text = "$completedCount ready offline · $activeCount downloading",
@@ -120,7 +120,7 @@ fun DownloadsScreen(
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer)
                     ) {
-                        Icon(Icons.Filled.Storage, contentDescription = null, tint = StarlightCyan)
+                        Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -134,7 +134,7 @@ fun DownloadsScreen(
                     Text(
                         text = formatBytes(storageUsedBytes),
                         style = MaterialTheme.typography.labelLarge,
-                        color = StarlightCyan
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }

@@ -37,11 +37,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -124,10 +128,12 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.ClearKeyUtils
+import com.example.data.model.EpisodeItem
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
+import com.example.ui.components.tvFocusable
 import com.example.data.model.VideoQualityPreset
 import com.example.data.network.NetStarHttpClient
 import com.example.ui.components.AudioBoosterDialog
@@ -161,6 +167,7 @@ fun PlayerScreen(
     preferHardwareDecoder: Boolean,
     onAudioBoostChanged: (Int) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long) -> Unit,
+    onSwitchEpisode: (EpisodeItem) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -180,13 +187,19 @@ fun PlayerScreen(
         }
     }
 
-    var activeUrl by remember(request.streamUrl) { mutableStateOf(request.streamUrl) }
-    var activeSubtitle by remember(request.subtitle) { mutableStateOf(request.subtitle) }
-    var activeFormat by remember(request.format) { mutableStateOf(request.format) }
-    var activeHeaders by remember(request.streamUrl) { mutableStateOf(request.headers) }
-    var activeDrmType by remember(request.streamUrl) { mutableStateOf(request.drmLicenseType) }
-    var activeDrmKey by remember(request.streamUrl) { mutableStateOf(request.drmLicenseKey) }
+    var activeUrl by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.streamUrl) }
+    var activeSubtitle by remember(request.mediaId, request.subtitle) { mutableStateOf(request.subtitle) }
+    var activeFormat by remember(request.mediaId, request.format) { mutableStateOf(request.format) }
+    var activeHeaders by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.headers) }
+    var activeDrmType by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseType) }
+    var activeDrmKey by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseKey) }
     var activeEngine by remember(initialEngine) { mutableStateOf(initialEngine) }
+
+    val nextEpisode = remember(request.seriesEpisodes, request.currentEpisodeId) {
+        val list = request.seriesEpisodes
+        val curIdx = list.indexOfFirst { it.id == request.currentEpisodeId }
+        if (curIdx >= 0 && curIdx + 1 < list.size) list[curIdx + 1] else null
+    }
 
     val activeHasClearKey = ClearKeyUtils.isClearKeyDrm(activeDrmType, activeDrmKey)
     val activeRequiresExo = activeHasClearKey || activeFormat == StreamFormat.DASH || activeUrl.contains(".mpd", ignoreCase = true)
@@ -260,6 +273,7 @@ fun PlayerScreen(
     var showTracksDialog by remember { mutableStateOf(false) }
     var showFitDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
+    var showEpisodesDialog by remember { mutableStateOf(false) }
 
     var exoTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var vlcAudioTracks by remember { mutableStateOf<List<SimpleTrackOption>>(emptyList()) }
@@ -544,9 +558,20 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler {
-        onSaveProgress(getCurrentPosition(), getDuration())
-        onBack()
+    BackHandler(enabled = true) {
+        when {
+            showEpisodesDialog -> showEpisodesDialog = false
+            showSourcesDialog -> showSourcesDialog = false
+            showBoosterDialog -> showBoosterDialog = false
+            showQualityDialog -> showQualityDialog = false
+            showTracksDialog -> showTracksDialog = false
+            showFitDialog -> showFitDialog = false
+            showSpeedDialog -> showSpeedDialog = false
+            else -> {
+                onSaveProgress(getCurrentPosition(), getDuration())
+                onBack()
+            }
+        }
     }
 
     // Poll position & persist Continue Watching
@@ -600,6 +625,22 @@ fun PlayerScreen(
     }
 
     // Dialogs
+    if (showEpisodesDialog && request.seriesEpisodes.isNotEmpty()) {
+        EpisodesPlaylistDialog(
+            seriesTitle = request.seriesTitle ?: request.title.substringBefore(" · S"),
+            episodes = request.seriesEpisodes,
+            currentEpisodeId = request.currentEpisodeId,
+            onSelectEpisode = { ep ->
+                showEpisodesDialog = false
+                if (ep.id != request.currentEpisodeId) {
+                    onSaveProgress(getCurrentPosition(), getDuration())
+                    onSwitchEpisode(ep)
+                }
+            },
+            onDismiss = { showEpisodesDialog = false }
+        )
+    }
+
     if (showSourcesDialog) {
         SourcesAndEngineDialog(
             currentUrl = activeUrl,
@@ -839,8 +880,6 @@ fun PlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (keyEvent.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         togglePlayPause()
                         controlsVisible = true
@@ -856,7 +895,6 @@ fun PlayerScreen(
                         controlsVisible = true
                         true
                     }
-                    KeyEvent.KEYCODE_DPAD_LEFT,
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (!request.isLive) {
                             seekToMs(getCurrentPosition() - 10_000L)
@@ -864,7 +902,6 @@ fun PlayerScreen(
                         }
                         true
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (!request.isLive) {
                             seekToMs(getCurrentPosition() + 10_000L)
@@ -872,10 +909,45 @@ fun PlayerScreen(
                         }
                         true
                     }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER -> {
+                        if (!controlsVisible || controlsLocked) {
+                            togglePlayPause()
+                            controlsVisible = true
+                            true
+                        } else {
+                            // Let focused player button receive the click!
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!controlsVisible && !request.isLive) {
+                            seekToMs(getCurrentPosition() - 10_000L)
+                            controlsVisible = true
+                            true
+                        } else {
+                            // Let D-Pad navigate left across visible controls
+                            false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!controlsVisible && !request.isLive) {
+                            seekToMs(getCurrentPosition() + 10_000L)
+                            controlsVisible = true
+                            true
+                        } else {
+                            // Let D-Pad navigate right across visible controls
+                            false
+                        }
+                    }
                     KeyEvent.KEYCODE_DPAD_UP,
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        controlsVisible = true
-                        false
+                        if (!controlsVisible) {
+                            controlsVisible = true
+                            true
+                        } else {
+                            false
+                        }
                     }
                     else -> false
                 }
@@ -1159,6 +1231,7 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
+                            .tvFocusable(shape = CircleShape)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -1184,7 +1257,9 @@ fun PlayerScreen(
                                 onSaveProgress(getCurrentPosition(), getDuration())
                                 onBack()
                             },
-                            modifier = Modifier.testTag("player_back_button")
+                            modifier = Modifier
+                                .tvFocusable(shape = CircleShape)
+                                .testTag("player_back_button")
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Exit player", tint = Color.White)
                         }
@@ -1219,7 +1294,10 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(onClick = { controlsLocked = true }) {
+                        IconButton(
+                            onClick = { controlsLocked = true },
+                            modifier = Modifier.tvFocusable(shape = CircleShape)
+                        ) {
                             Icon(Icons.Filled.LockOpen, contentDescription = "Lock controls", tint = Color.White)
                         }
                     }
@@ -1227,13 +1305,15 @@ fun PlayerScreen(
                     // Center Transport Controls
                     Row(
                         modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!request.isLive) {
                             IconButton(
                                 onClick = { seekToMs(getCurrentPosition() - 10_000L) },
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .tvFocusable(shape = CircleShape)
                             ) {
                                 Icon(
                                     Icons.Filled.Replay10,
@@ -1247,6 +1327,7 @@ fun PlayerScreen(
                             onClick = { togglePlayPause() },
                             modifier = Modifier
                                 .size(70.dp)
+                                .tvFocusable(shape = CircleShape, focusedScale = 1.08f)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.94f))
                                 .testTag("player_play_pause_button")
@@ -1261,12 +1342,33 @@ fun PlayerScreen(
                         if (!request.isLive) {
                             IconButton(
                                 onClick = { seekToMs(getCurrentPosition() + 10_000L) },
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .tvFocusable(shape = CircleShape)
                             ) {
                                 Icon(
                                     Icons.Filled.Forward10,
                                     contentDescription = "Forward 10 seconds",
                                     tint = Color.White,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
+                        }
+                        if (nextEpisode != null) {
+                            IconButton(
+                                onClick = {
+                                    onSaveProgress(getCurrentPosition(), getDuration())
+                                    onSwitchEpisode(nextEpisode)
+                                },
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .tvFocusable(shape = CircleShape)
+                                    .testTag("player_next_episode_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.SkipNext,
+                                    contentDescription = "Next Episode",
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(36.dp)
                                 )
                             }
@@ -1307,6 +1409,7 @@ fun PlayerScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(horizontal = 8.dp)
+                                        .tvFocusable(shape = RoundedCornerShape(10.dp), focusedScale = 1.0f)
                                 )
                                 Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White)
                             }
@@ -1316,6 +1419,28 @@ fun PlayerScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (request.seriesEpisodes.isNotEmpty()) {
+                                item {
+                                    PlayerToolChip(
+                                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                        label = "Episodes (${request.seriesEpisodes.size})",
+                                        highlighted = true,
+                                        onClick = { showEpisodesDialog = true }
+                                    )
+                                }
+                            }
+                            if (nextEpisode != null) {
+                                item {
+                                    PlayerToolChip(
+                                        icon = Icons.Filled.SkipNext,
+                                        label = "Next: E${nextEpisode.number}",
+                                        onClick = {
+                                            onSaveProgress(getCurrentPosition(), getDuration())
+                                            onSwitchEpisode(nextEpisode)
+                                        }
+                                    )
+                                }
+                            }
                             item {
                                 PlayerToolChip(
                                     icon = Icons.Filled.Layers,
@@ -1414,6 +1539,7 @@ private fun PlayerToolChip(
         ),
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
+            .tvFocusable(shape = RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1435,6 +1561,91 @@ private fun PlayerToolChip(
             )
         }
     }
+}
+
+@Composable
+private fun EpisodesPlaylistDialog(
+    seriesTitle: String,
+    episodes: List<EpisodeItem>,
+    currentEpisodeId: String?,
+    onSelectEpisode: (EpisodeItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "$seriesTitle · Episodes (${episodes.size})",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(episodes, key = { "${it.season}_${it.number}_${it.id}" }) { ep ->
+                    val isCurrent = ep.id == currentEpisodeId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = if (isCurrent) 1.5.dp else 1.dp,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .tvFocusable(shape = RoundedCornerShape(12.dp))
+                            .clickable { onSelectEpisode(ep) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "S${ep.season}E${ep.number} · ${ep.title}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ep.durationLabel.isNotBlank()) {
+                                    Text(
+                                        text = if (isCurrent) "Playing now · ${ep.durationLabel}" else ep.durationLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusable(shape = RoundedCornerShape(8.dp))
+            ) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 /**

@@ -166,9 +166,21 @@ data class MediaItem(
      */
     val isDirectPlayCandidate: Boolean
         get() {
-            val isSeries = type == MediaType.SERIES || type == MediaType.EPISODE
+            val typeLower = stremioType?.trim()?.lowercase().orEmpty()
+            val catalogLower = catalogName.trim().lowercase()
+            val isSeriesOrShow = type == MediaType.SERIES ||
+                type == MediaType.EPISODE ||
+                episodes.isNotEmpty() ||
+                typeLower == "series" ||
+                typeLower == "tv" ||
+                typeLower == "show" ||
+                typeLower == "anime" ||
+                catalogLower.contains("series") ||
+                catalogLower.contains("web series") ||
+                catalogLower.contains("tv show") ||
+                Regex("""\b(season\s*\d+|s\d{1,2}\s*e\d{1,2}|s\d{1,2})\b""", RegexOption.IGNORE_CASE).containsMatchIn(title)
             val hasDirectUrl = sources.firstOrNull()?.url?.trim()?.isNotEmpty() == true
-            return !isSeries && description.isBlank() && hasDirectUrl
+            return !isSeriesOrShow && description.isBlank() && hasDirectUrl
         }
 }
 
@@ -316,7 +328,15 @@ data class PlayerLaunchRequest(
     val preferredEngine: VideoPlayerEngine = VideoPlayerEngine.AUTO,
     val headers: Map<String, String> = emptyMap(),
     val drmLicenseType: String? = null,
-    val drmLicenseKey: String? = null
+    val drmLicenseKey: String? = null,
+    val seriesItemId: String? = null,
+    val seriesTitle: String? = null,
+    val seriesAddonBaseUrl: String? = null,
+    val seriesStremioType: String? = null,
+    val seriesEpisodes: List<EpisodeItem> = emptyList(),
+    val currentEpisodeId: String? = null,
+    val seriesStremioId: String? = null,
+    val seriesYear: String? = null
 ) {
     fun hasClearKeyDrm(): Boolean = ClearKeyUtils.isClearKeyDrm(drmLicenseType, drmLicenseKey)
 
@@ -348,18 +368,33 @@ data class DetectedStream(
     val detectedAtMs: Long = System.currentTimeMillis()
 )
 
+enum class NetStarThemeMode(val displayName: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    AMOLED("AMOLED"),
+    LIGHT("Light")
+}
+
 enum class NetStarThemePreset(
     val displayName: String,
     val primaryHex: Long,
     val secondaryHex: Long,
-    val containerHex: Long
+    val containerHex: Long,
+    val lightPrimaryHex: Long,
+    val lightContainerHex: Long
 ) {
-    STARLIGHT_CYAN("Cyan", 0xFF38BDF8, 0xFFA78BFA, 0xFF0E2F44),
-    CRIMSON_CINEMA("Crimson", 0xFFF43F5E, 0xFFFB923C, 0xFF3B1320),
-    EMERALD_SHIELD("Emerald", 0xFF34D399, 0xFF38BDF8, 0xFF0F2E24),
-    AMBER_GOLD("Gold", 0xFFFBBF24, 0xFFF97316, 0xFF3A2A0A),
-    STELLAR_VIOLET("Violet", 0xFFA78BFA, 0xFFEC4899, 0xFF2B214A),
-    ELECTRIC_BLUE("Blue", 0xFF60A5FA, 0xFF22D3EE, 0xFF13294B)
+    STARLIGHT_CYAN("Cyan", 0xFF38BDF8, 0xFFA78BFA, 0xFF0E2F44, 0xFF0284C7, 0xFFE0F2FE),
+    CRIMSON_CINEMA("Crimson", 0xFFF43F5E, 0xFFFB923C, 0xFF3B1320, 0xFFE11D48, 0xFFFFE4E6),
+    EMERALD_SHIELD("Emerald", 0xFF34D399, 0xFF38BDF8, 0xFF0F2E24, 0xFF059669, 0xFFD1FAE5),
+    AMBER_GOLD("Gold", 0xFFFBBF24, 0xFFF97316, 0xFF3A2A0A, 0xFFD97706, 0xFFFEF3C7),
+    STELLAR_VIOLET("Violet", 0xFFA78BFA, 0xFFEC4899, 0xFF2B214A, 0xFF7C3AED, 0xFFEDE9FE),
+    ELECTRIC_BLUE("Blue", 0xFF60A5FA, 0xFF22D3EE, 0xFF13294B, 0xFF2563EB, 0xFFDBEAFE),
+    SUNSET_CORAL("Coral", 0xFFFF6B6B, 0xFFFBBF24, 0xFF3E1818, 0xFFDC2626, 0xFFFEE2E2),
+    NEON_LIME("Lime", 0xFFA3E635, 0xFF2DD4BF, 0xFF1F3310, 0xFF4D7C0F, 0xFFECFCCB),
+    ROSE_QUARTZ("Rose", 0xFFF472B6, 0xFFC084FC, 0xFF3B1530, 0xFFDB2777, 0xFFFCE7F3),
+    TEAL_AURORA("Teal", 0xFF2DD4BF, 0xFF38BDF8, 0xFF0E3333, 0xFF0D9488, 0xFFCCFBF1),
+    ROYAL_INDIGO("Indigo", 0xFF818CF8, 0xFF38BDF8, 0xFF1E224A, 0xFF4F46E5, 0xFFE0E7FF),
+    LAVA_ORANGE("Orange", 0xFFFB923C, 0xFFF43F5E, 0xFF3B1D0E, 0xFFEA580C, 0xFFFFEDD5)
 }
 
 enum class DohProviderOption(val label: String, val endpoint: String) {
@@ -381,7 +416,7 @@ data class AppSettings(
     val autoPlayNext: Boolean = true,
     val preferHardwareDecoder: Boolean = true,
     val wifiOnlyDownloads: Boolean = false,
-    val webBridgeHomeUrl: String = "https://peach.blender.org/download/",
+    val webBridgeHomeUrl: String = "https://duckduckgo.com/",
     val profileName: String = "Net Star Viewer",
     val autoReloadEnabled: Boolean = true,
     val autoUpdateReposEnabled: Boolean = true,
@@ -390,10 +425,12 @@ data class AppSettings(
     val httpsOnlyLinks: Boolean = true,
     val preferredVpnPackage: String = "ch.protonvpn.android",
     val themePresetName: String = NetStarThemePreset.STARLIGHT_CYAN.name,
+    val themeModeName: String = NetStarThemeMode.DARK.name,
     val preferredPlayerEngineName: String = VideoPlayerEngine.AUTO.name,
     val defaultAudioBoostPercent: Int = 100,
     val profiles: List<UserProfile> = listOf(UserProfile(id = "default_profile", name = "Net Star Viewer")),
-    val activeProfileId: String = "default_profile"
+    val activeProfileId: String = "default_profile",
+    val homeSectionOrder: List<String> = emptyList()
 ) {
     val activeProfile: UserProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
@@ -402,4 +439,8 @@ data class AppSettings(
     val preferredPlayerEngine: VideoPlayerEngine
         get() = runCatching { VideoPlayerEngine.valueOf(preferredPlayerEngineName) }
             .getOrDefault(VideoPlayerEngine.AUTO)
+
+    val themeMode: NetStarThemeMode
+        get() = runCatching { NetStarThemeMode.valueOf(themeModeName) }
+            .getOrDefault(NetStarThemeMode.DARK)
 }

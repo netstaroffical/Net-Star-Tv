@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,6 +60,7 @@ import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBlack
@@ -73,12 +76,15 @@ fun KidsScreen(
     onOpenAccount: () -> Unit,
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleFavorite: (LiveChannelEntity) -> Unit,
-    onItemClick: (MediaItem) -> Unit
+    onItemClick: (MediaItem) -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
+    val bgColor = MaterialTheme.colorScheme.background
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(bgColor),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "kids_header") {
@@ -89,8 +95,8 @@ fun KidsScreen(
                         Brush.verticalGradient(
                             listOf(
                                 AmberGold.copy(alpha = 0.22f),
-                                StellarViolet.copy(alpha = 0.14f),
-                                ObsidianBlack
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                                bgColor
                             )
                         )
                     )
@@ -122,7 +128,7 @@ fun KidsScreen(
                             Text(
                                 text = "Kids Zone",
                                 style = MaterialTheme.typography.displaySmall,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
                                 text = "${kidsChannels.size} live channels · Auto-reload enabled",
@@ -132,7 +138,7 @@ fun KidsScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onRefresh) {
+                        IconButton(onClick = onRefresh, modifier = Modifier.tvIconFocusRing()) {
                             if (isSyncing) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
@@ -140,11 +146,11 @@ fun KidsScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             } else {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Reload Kids channels", tint = Color.White)
+                                Icon(Icons.Filled.Refresh, contentDescription = "Reload Kids channels", tint = MaterialTheme.colorScheme.onBackground)
                             }
                         }
-                        IconButton(onClick = onOpenAccount) {
-                            Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = Color.White)
+                        IconButton(onClick = onOpenAccount, modifier = Modifier.tvIconFocusRing()) {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = MaterialTheme.colorScheme.onBackground)
                         }
                     }
                 }
@@ -212,84 +218,95 @@ fun KidsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 5.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .tvFocusable(shape = RoundedCornerShape(16.dp), focusedBorderColor = AmberGold)
-                        .clickable {
-                            onPlayChannel(
-                                PlayerLaunchRequest(
-                                    mediaId = channel.id,
-                                    title = channel.name,
-                                    subtitle = "KIDS LIVE · ${channel.quality}",
-                                    streamUrl = channel.streamUrl,
-                                    format = StreamFormat.detect(channel.streamUrl),
-                                    isLive = true,
-                                    artworkRes = R.drawable.img_live_broadcast_1798489310968,
-                                    artworkUrl = channel.logoUrl,
-                                    mediaType = MediaType.LIVE_TV,
-                                    headers = StreamHeaderUtils.decodeHeaders(channel.headersJson),
-                                    drmLicenseType = channel.drmLicenseType,
-                                    drmLicenseKey = channel.drmLicenseKey
-                                )
-                            )
-                        }
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
+                        Row(
                             modifier = Modifier
-                                .size(48.dp)
+                                .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = AmberGold)
+                                .clickable {
+                                    onPlayChannel(
+                                        PlayerLaunchRequest(
+                                            mediaId = channel.id,
+                                            title = channel.name,
+                                            subtitle = "KIDS LIVE · ${channel.quality}",
+                                            streamUrl = channel.streamUrl,
+                                            format = StreamFormat.detect(channel.streamUrl),
+                                            isLive = true,
+                                            artworkRes = R.drawable.img_live_broadcast_1798489310968,
+                                            artworkUrl = channel.logoUrl,
+                                            mediaType = MediaType.LIVE_TV,
+                                            headers = StreamHeaderUtils.decodeHeaders(channel.headersJson),
+                                            drmLicenseType = channel.drmLicenseType,
+                                            drmLicenseKey = channel.drmLicenseKey
+                                        )
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!channel.logoUrl.isNullOrBlank()) {
-                                NetStarArtwork(
-                                    drawableRes = R.drawable.img_live_broadcast_1798489310968,
-                                    imageUrl = channel.logoUrl,
-                                    contentDescription = channel.name,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(Icons.Filled.LiveTv, contentDescription = null, tint = AmberGold)
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = channel.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             ) {
-                                LivePulseBadge()
-                                FormatBadge(text = "Kids", contentColor = AmberGold)
-                                FormatBadge(text = channel.quality)
+                                if (!channel.logoUrl.isNullOrBlank()) {
+                                    NetStarArtwork(
+                                        drawableRes = R.drawable.img_live_broadcast_1798489310968,
+                                        imageUrl = channel.logoUrl,
+                                        contentDescription = channel.name,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = AmberGold)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = channel.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LivePulseBadge()
+                                    FormatBadge(text = "Kids", contentColor = AmberGold)
+                                    FormatBadge(text = channel.quality)
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(AmberGold.copy(alpha = 0.2f))
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = AmberGold, modifier = Modifier.size(20.dp))
                             }
                         }
-                        IconButton(onClick = { onToggleFavorite(channel) }) {
+                        IconButton(
+                            onClick = { onToggleFavorite(channel) },
+                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = LiveCrimson)
+                        ) {
                             Icon(
                                 imageVector = if (channel.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = "Favorite ${channel.name}",
+                                contentDescription = if (channel.isFavorite) "Remove ${channel.name} from favorites" else "Add ${channel.name} to favorites",
                                 tint = if (channel.isFavorite) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(AmberGold.copy(alpha = 0.2f))
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = AmberGold, modifier = Modifier.size(20.dp))
                         }
                     }
                 }

@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -71,6 +74,7 @@ import com.example.ui.components.FormatBadge
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StarlightCyan
@@ -79,47 +83,64 @@ import com.example.ui.theme.StarlightCyan
 fun LiveTvScreen(
     channels: List<LiveChannelEntity>,
     isSyncing: Boolean,
+    searchQuery: String,
+    selectedCategory: String,
+    onSearchQueryChange: (String) -> Unit,
+    onCategoryChange: (String) -> Unit,
     onRefreshPlaylists: () -> Unit,
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleFavorite: (LiveChannelEntity) -> Unit,
     onDeleteChannel: (LiveChannelEntity) -> Unit,
     onImportM3uUrl: (url: String, name: String, catalogName: String) -> Unit,
-    onImportM3uRaw: (rawText: String, name: String, catalogName: String) -> Unit
+    onImportM3uRaw: (rawText: String, name: String, catalogName: String) -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("All") }
     var showImportDialog by remember { mutableStateOf(false) }
 
     val channelBuckets = remember(channels) {
         channels.associate { ch ->
-            val cleanCat = M3uParser.cleanLabelOrNull(ch.catalogName)
-            val bucket = if (cleanCat != null && !cleanCat.equals("Others", ignoreCase = true)) {
-                cleanCat
-            } else {
+            val isBridgeChannel = ch.country.equals("BRIDGE", ignoreCase = true) ||
+                ch.sourcePlaylist.contains("·") ||
+                ch.sourcePlaylist.contains("bridge", ignoreCase = true) ||
+                ch.streamUrl.startsWith("netstar-stream://")
+            val bucket = if (isBridgeChannel) {
                 val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
                 val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
-                M3uParser.resolveChannelCatalog(
+                M3uParser.resolveBridgeCatalog(
                     rawGroup = ch.category,
-                    sourceCatalogName = srcCatalog,
+                    sourceCatalogName = srcCatalog ?: ch.catalogName,
                     addonOrPlaylistName = srcAddon
                 )
+            } else {
+                val cleanCat = M3uParser.cleanLabelOrNull(ch.catalogName)
+                if (cleanCat != null && !cleanCat.equals("Others", ignoreCase = true)) {
+                    cleanCat
+                } else {
+                    val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
+                    val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
+                    M3uParser.resolveChannelCatalog(
+                        rawGroup = ch.category,
+                        sourceCatalogName = srcCatalog,
+                        addonOrPlaylistName = srcAddon
+                    )
+                }
             }
             ch.id to bucket
         }
     }
 
     val categories = remember(channels, channelBuckets) {
-        val core = listOf("Tamil", "Malayalam", "Kids")
-        val dynamic = channelBuckets.values
-            .filter { it.isNotBlank() && it !in core && !it.equals("Others", ignoreCase = true) }
+        val coreM3u = listOf("Tamil", "Malayalam", "Kids")
+        val bridgeAndOther = channelBuckets.values
+            .filter { it.isNotBlank() && it !in coreM3u && !it.equals("Others", ignoreCase = true) }
             .distinct()
             .sorted()
         val hasOthers = channelBuckets.values.any { it.equals("Others", ignoreCase = true) }
         buildList {
             add("All")
             add("Favorites")
-            addAll(core)
-            addAll(dynamic)
+            addAll(coreM3u)
+            addAll(bridgeAndOther)
             if (hasOthers) add("Others")
         }
     }
@@ -156,10 +177,12 @@ fun LiveTvScreen(
         )
     }
 
+    val bgColor = MaterialTheme.colorScheme.background
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(bgColor),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "live_header") {
@@ -180,7 +203,7 @@ fun LiveTvScreen(
                         .background(
                             Brush.verticalGradient(
                                 0.0f to ObsidianBlack.copy(alpha = 0.55f),
-                                1.0f to ObsidianBlack
+                                1.0f to bgColor
                             )
                         )
                 )
@@ -234,7 +257,7 @@ fun LiveTvScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "${channels.size} channels · Tamil, Malayalam, Kids & Others",
+                            text = "${channels.size} channels · Tamil, Malayalam, Kids & Bridge Live TV",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -246,7 +269,7 @@ fun LiveTvScreen(
         if (isSyncing) {
             item(key = "live_syncing") {
                 LinearProgressIndicator(
-                    color = StarlightCyan,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp)
@@ -257,9 +280,16 @@ fun LiveTvScreen(
         item(key = "live_search") {
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search Tamil, Malayalam, Kids, or custom channels...") },
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Search Tamil, Malayalam, Kids, or Bridge Live TV...") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -282,9 +312,11 @@ fun LiveTvScreen(
                     }
                     FilterChip(
                         selected = selectedCategory == category,
-                        onClick = { selectedCategory = category },
+                        onClick = { onCategoryChange(category) },
                         label = { Text("$category ($count)") },
-                        modifier = Modifier.testTag("live_cat_$category")
+                        modifier = Modifier
+                            .tvFocusable(shape = RoundedCornerShape(8.dp))
+                            .testTag("live_cat_$category")
                     )
                 }
             }
@@ -350,88 +382,107 @@ private fun LiveChannelRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .tvFocusable(shape = RoundedCornerShape(16.dp))
-            .clickable(onClick = onPlay)
             .testTag("live_channel_${channel.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
+            // Separately focusable main play area so Favorite & Delete icons get independent D-Pad focus!
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                    .clickable(onClick = onPlay)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!channel.logoUrl.isNullOrBlank()) {
-                    NetStarArtwork(
-                        drawableRes = R.drawable.img_live_broadcast_1798489310968,
-                        imageUrl = channel.logoUrl,
-                        contentDescription = channel.name,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.LiveTv,
-                        contentDescription = null,
-                        tint = StarlightCyan,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = channel.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
-                    LivePulseBadge()
-                    FormatBadge(text = bucketLabel)
-                    FormatBadge(text = channel.quality)
+                    if (!channel.logoUrl.isNullOrBlank()) {
+                        NetStarArtwork(
+                            drawableRes = R.drawable.img_live_broadcast_1798489310968,
+                            imageUrl = channel.logoUrl,
+                            contentDescription = channel.name,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.LiveTv,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = channel.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LivePulseBadge()
+                        FormatBadge(text = bucketLabel)
+                        FormatBadge(text = channel.quality)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "Play ${channel.name}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-            IconButton(onClick = onToggleFavorite) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .tvIconFocusRing(focusedBorderColor = LiveCrimson)
+                    .testTag("live_favorite_${channel.id}")
+            ) {
                 Icon(
                     imageVector = if (channel.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = "Favorite ${channel.name}",
+                    contentDescription = if (channel.isFavorite) "Remove ${channel.name} from favorites" else "Add ${channel.name} to favorites",
                     tint = if (channel.isFavorite) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             if (onDelete != null) {
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .tvIconFocusRing(focusedBorderColor = MaterialTheme.colorScheme.error)
+                        .testTag("live_delete_${channel.id}")
+                ) {
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = "Delete ${channel.name}",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(StarlightCyan.copy(alpha = 0.16f))
-            ) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = StarlightCyan,
-                    modifier = Modifier.size(20.dp)
-                )
             }
         }
     }

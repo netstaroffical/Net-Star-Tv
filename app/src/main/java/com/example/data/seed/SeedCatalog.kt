@@ -5,30 +5,29 @@ import com.example.data.model.ExtensionType
 
 object SeedCatalog {
 
-    const val MOVIE_DB_AIOMETADATA_URL = "https://aiometadata.elfhosted.com/stremio/b1551407-c99b-448a-928a-0537983a7613/manifest.json"
+    const val MOVIE_DB_AIOMETADATA_URL = "https://aiostreams.elfhosted.com/stremio/0df5994c-791e-46df-8690-71fc15d4dbdb/eyJpIjoiL2Via3Z3UWcxQk1HS2plY0Qxei8zUT09IiwiZSI6IjRIQjArdU5qTHdYOUxwTWRGL3B5Rmc9PSIsInQiOiJhIn0/manifest.json"
     const val DEFAULT_BRIDGE_CNCVERSE_URL = "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"
     const val M3U_TAMIL_URL = "https://iptv-org.github.io/iptv/languages/tam.m3u"
     const val M3U_MALAYALAM_URL = "https://iptv-org.github.io/iptv/languages/mal.m3u"
     const val M3U_KIDS_URL = "https://iptv-org.github.io/iptv/categories/kids.m3u"
 
-    val defaultLiveTvCategories: List<String> = listOf("Tamil", "Malayalam", "Kids", "Others")
+    val defaultLiveTvCategories: List<String> = listOf("Tamil", "Malayalam", "Kids")
 
     /**
      * Default real sources:
-     * - AIOMetadata (default live metadata & catalog addon)
-     * - CNCVerse Bridge (CineTv, MovieBoxIN, Castle TV, Web Series & JioTV+ Live TV → Others)
+     * - AIOStreams (default live metadata & stream catalog addon)
+     * - CNCVerse Bridge (CineTv, MovieBoxIN, Castle TV, Web Series & separate Bridge Live TV catalog)
      * - Tamil, Malayalam & Kids IPTV M3U playlists (live HTTPS auto-fetch)
-     * - Configurable TorrServer HTTP Bridge
      */
     fun seedExtensions(): List<ExtensionEntity> = listOf(
         ExtensionEntity(
             id = "ext_db_aiometadata",
-            name = "AIOMetadata",
+            name = "AIOStreams",
             catalogName = "Movies & Series",
             version = "1.0",
             typeName = ExtensionType.STREMIO_ADDON.name,
             endpointUrl = MOVIE_DB_AIOMETADATA_URL,
-            description = "Default live movie & TV series metadata addon (posters, ratings, episodes).",
+            description = "Default live movie & TV series metadata & streams addon.",
             isEnabled = true,
             itemCount = 0,
             lastSyncedAt = 0L,
@@ -41,7 +40,7 @@ object SeedCatalog {
             version = "1.0",
             typeName = ExtensionType.STREMIO_ADDON.name,
             endpointUrl = DEFAULT_BRIDGE_CNCVERSE_URL,
-            description = "Default bridge for CineTv, MovieBoxIN, Castle TV, Web Series & JioTV+ Live TV → Others.",
+            description = "Default bridge for CineTv, MovieBoxIN, Castle TV, Web Series & Bridge Live TV.",
             isEnabled = true,
             itemCount = 0,
             lastSyncedAt = 0L,
@@ -85,19 +84,6 @@ object SeedCatalog {
             itemCount = 0,
             lastSyncedAt = 0L,
             statusMessage = "Pending sync"
-        ),
-        ExtensionEntity(
-            id = "ext_builtin_torrserver",
-            name = "TorrServer HTTP Bridge",
-            catalogName = "Bridge",
-            version = "LAN",
-            typeName = ExtensionType.TORRENT_BRIDGE.name,
-            endpointUrl = "http://127.0.0.1:8090",
-            description = "Bridge magnet & .torrent links into instant HTTP streams for Net Star's player.",
-            isEnabled = true,
-            itemCount = 1,
-            lastSyncedAt = 0L,
-            statusMessage = "Configure endpoint in Settings"
         )
     )
 }

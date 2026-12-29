@@ -60,114 +60,121 @@ fun ContinueWatchingCard(
         modifier = modifier
             .width(232.dp)
             .clip(RoundedCornerShape(16.dp))
-            .tvFocusable(shape = RoundedCornerShape(16.dp))
-            .clickable(onClick = onResume)
             .testTag("continue_card_${entry.mediaId}")
     ) {
-        Column {
-            Box(
+        Box {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9.2f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .tvFocusable(shape = RoundedCornerShape(16.dp))
+                    .clickable(onClick = onResume)
             ) {
-                NetStarArtwork(
-                    drawableRes = entry.artworkRes,
-                    imageUrl = entry.artworkUrl,
-                    contentDescription = entry.title,
-                    modifier = Modifier.fillMaxSize()
-                )
-                // Dark bottom vignette
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    ObsidianBlack.copy(alpha = 0.18f),
-                                    Color.Transparent,
-                                    ObsidianBlack.copy(alpha = 0.85f)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9.2f)
+                ) {
+                    NetStarArtwork(
+                        drawableRes = entry.artworkRes,
+                        imageUrl = entry.artworkUrl,
+                        contentDescription = entry.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    // Dark bottom vignette
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        ObsidianBlack.copy(alpha = 0.18f),
+                                        Color.Transparent,
+                                        ObsidianBlack.copy(alpha = 0.85f)
+                                    )
                                 )
                             )
-                        )
-                )
-                // Format badge top-left
-                FormatBadge(
-                    text = entry.formatName,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                )
-                // One-touch remove button top-right (full 48dp touch target!)
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .testTag("remove_continue_${entry.mediaId}")
-                ) {
+                    )
+                    // Format badge top-left
+                    FormatBadge(
+                        text = entry.formatName,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    )
+                    // Center play glyph
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(28.dp)
+                            .align(Alignment.Center)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(ObsidianBlack.copy(alpha = 0.72f))
+                            .background(StarlightCyan.copy(alpha = 0.9f))
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Remove ${entry.title} from continue watching",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            tint = ObsidianBlack,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
+                    // Remaining time bottom-right
+                    Text(
+                        text = if (remaining > 0) "${formatDurationMs(remaining)} left" else "Resume",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
                 }
-                // Center play glyph
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(
+                        text = entry.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = entry.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            // One-touch remove button top-right (independent D-Pad focus node, 48dp touch target!)
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .tvIconFocusRing(focusedBorderColor = MaterialTheme.colorScheme.error)
+                    .testTag("remove_continue_${entry.mediaId}")
+            ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(40.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(StarlightCyan.copy(alpha = 0.9f))
+                        .background(ObsidianBlack.copy(alpha = 0.72f))
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = ObsidianBlack,
-                        modifier = Modifier.size(26.dp)
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Remove ${entry.title} from continue watching",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                // Remaining time bottom-right
-                Text(
-                    text = if (remaining > 0) "${formatDurationMs(remaining)} left" else "Resume",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            }
-            LinearProgressIndicator(
-                progress = { progress },
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-            )
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(
-                    text = entry.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = entry.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

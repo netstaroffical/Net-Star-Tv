@@ -87,6 +87,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.model.DownloadStatus
 import com.example.data.model.ExtensionType
+import com.example.data.model.NetStarThemeMode
 import com.example.data.model.NetStarThemePreset
 import com.example.data.network.VpnLauncher
 import com.example.ui.components.AccountTopBarDialog
@@ -105,9 +106,8 @@ import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.state.NetStarViewModel
-import com.example.ui.theme.DeepSlate
 import com.example.ui.theme.NetStarTheme
-import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.isNetStarDarkTheme
 import kotlinx.coroutines.delay
 
 private data class NavTabItem(
@@ -155,7 +155,20 @@ class MainActivity : ComponentActivity() {
                 NetStarThemePreset.entries.firstOrNull { it.name == state.settings.themePresetName }
                     ?: NetStarThemePreset.STARLIGHT_CYAN
             }
-            NetStarTheme(preset = activePreset) {
+            val activeMode = state.settings.themeMode
+            val isDark = isNetStarDarkTheme(activeMode)
+            LaunchedEffect(isDark) {
+                val style = if (isDark) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            NetStarTheme(preset = activePreset, mode = activeMode) {
                 NetStarRootApp(viewModel = viewModel)
             }
         }
@@ -185,11 +198,19 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val webBridgeUrl by viewModel.webBridgeUrl.collectAsStateWithLifecycle()
     val resolvedAddonStreams by viewModel.resolvedAddonStreams.collectAsStateWithLifecycle()
     val isResolvingStreams by viewModel.isResolvingStreams.collectAsStateWithLifecycle()
+    val resolvedItemMeta by viewModel.resolvedItemMeta.collectAsStateWithLifecycle()
     val resolvedSeriesDescription by viewModel.resolvedSeriesDescription.collectAsStateWithLifecycle()
     val resolvedSeriesEpisodes by viewModel.resolvedSeriesEpisodes.collectAsStateWithLifecycle()
     val isLoadingEpisodes by viewModel.isLoadingEpisodes.collectAsStateWithLifecycle()
     val resolvingEpisodeId by viewModel.resolvingEpisodeId.collectAsStateWithLifecycle()
     val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
+    val liveTvSearchQuery by viewModel.liveTvSearchQuery.collectAsStateWithLifecycle()
+    val liveTvSelectedCategory by viewModel.liveTvSelectedCategory.collectAsStateWithLifecycle()
+
+    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val liveTvListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val kidsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val favoritesListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickPlayDialog by remember { mutableStateOf(false) }
@@ -264,7 +285,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val kidsChannels = remember(uiState.liveChannels) {
         uiState.liveChannels.filter {
             it.catalogName.equals("Kids", ignoreCase = true) ||
-                it.category.contains("kids", ignoreCase = true)
+                (!it.country.equals("BRIDGE", ignoreCase = true) && it.category.contains("kids", ignoreCase = true))
         }
     }
 
@@ -357,7 +378,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                 runCatching {
                     context.startActivity(intent)
                 }.onFailure {
-                    viewModel.emitFeedback("No external torrent app installed. Configure TorrServer bridge instead.")
+                    viewModel.emitFeedback("No external torrent app installed on this device.")
                 }
                 viewModel.dismissPendingMagnet()
             }
@@ -367,7 +388,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         val useRail = isTelevision || maxWidth >= 600.dp
         val useTvSplash = isTelevision || maxWidth > maxHeight
@@ -375,7 +396,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail && showNavigationChrome) {
                 NavigationRail(
-                    containerColor = DeepSlate,
+                    containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.primary,
                     header = {
                         IconButton(
@@ -427,7 +448,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
 
             Scaffold(
                 modifier = Modifier.weight(1f),
-                containerColor = ObsidianBlack,
+                containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
                     SnackbarHost(
@@ -438,7 +459,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                 bottomBar = {
                     if (showNavigationChrome && !useRail) {
                         NavigationBar(
-                            containerColor = DeepSlate.copy(alpha = 0.96f),
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                             tonalElevation = 8.dp
                         ) {
                             phoneBottomTabs.forEach { tab ->
@@ -541,7 +562,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         launchSingleTop = true
                                         restoreState = true
                                     }
-                                }
+                                },
+                                onSaveSectionOrder = viewModel::setHomeSectionOrder,
+                                onResetSectionOrder = viewModel::resetHomeSectionOrder,
+                                listState = homeListState
                             )
                         }
 
@@ -549,6 +573,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             LiveTvScreen(
                                 channels = uiState.liveChannels,
                                 isSyncing = uiState.isSyncingExtension,
+                                searchQuery = liveTvSearchQuery,
+                                selectedCategory = liveTvSelectedCategory,
+                                onSearchQueryChange = viewModel::setLiveTvSearchQuery,
+                                onCategoryChange = viewModel::setLiveTvSelectedCategory,
                                 onRefreshPlaylists = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onPlayChannel = viewModel::playLiveChannelRequest,
                                 onToggleFavorite = viewModel::toggleLiveChannelFavorite,
@@ -563,7 +591,8 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 },
                                 onImportM3uRaw = { raw, name, catalogName ->
                                     viewModel.importRawM3u(raw, name, catalogName)
-                                }
+                                },
+                                listState = liveTvListState
                             )
                         }
 
@@ -580,7 +609,8 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.handleMediaItemClick(item) { id ->
                                         navController.navigate(Routes.detail(id))
                                     }
-                                }
+                                },
+                                listState = kidsListState
                             )
                         }
 
@@ -608,7 +638,8 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         launchSingleTop = true
                                         restoreState = true
                                     }
-                                }
+                                },
+                                listState = favoritesListState
                             )
                         }
 
@@ -616,7 +647,6 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             ExploreScreen(
                                 extensions = uiState.extensions,
                                 isSyncing = uiState.isSyncingExtension,
-                                torrentBridgeUrl = uiState.settings.torrentBridgeUrl,
                                 adBlockEnabled = uiState.settings.adBlockEnabled,
                                 onAddOrSyncExtension = viewModel::addOrSyncExtension,
                                 onSyncAll = { viewModel.syncAllEnabledSources(showFeedback = true) },
@@ -626,8 +656,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.openWebBridge()
                                     navController.navigate(Routes.WEB_BRIDGE)
                                 },
-                                onOpenQuickPlay = { showQuickPlayDialog = true },
-                                onTestBridge = viewModel::testTorrentBridge
+                                onOpenQuickPlay = { showQuickPlayDialog = true }
                             )
                         }
 
@@ -654,13 +683,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onResetBlockedCount = viewModel::resetBlockedCount,
                                 onAddWhitelist = viewModel::addWhitelistDomain,
                                 onRemoveWhitelist = viewModel::removeWhitelistDomain,
-                                onSaveAndTestBridge = viewModel::testTorrentBridge,
                                 onDefaultSpeedChange = viewModel::setDefaultPlaybackSpeed,
                                 onAutoPlayNextChange = viewModel::setAutoPlayNext,
                                 onAutoReloadChange = viewModel::setAutoReloadEnabled,
                                 onAutoUpdateReposChange = viewModel::setAutoUpdateReposEnabled,
                                 onSyncNow = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onThemePresetChange = viewModel::setThemePresetName,
+                                onThemeModeChange = viewModel::setThemeModeName,
                                 onDohEnabledChange = viewModel::setDohEnabled,
                                 onDohProviderChange = viewModel::setDohProviderUrl,
                                 onHttpsOnlyChange = viewModel::setHttpsOnlyLinks,
@@ -692,6 +721,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     resumePositionMs = cwEntry?.positionMs ?: 0L,
                                     resolvedAddonStreams = resolvedAddonStreams,
                                     isResolvingStreams = isResolvingStreams,
+                                    resolvedItemMeta = resolvedItemMeta,
                                     resolvedSeriesDescription = resolvedSeriesDescription,
                                     resolvedSeriesEpisodes = resolvedSeriesEpisodes,
                                     isLoadingEpisodes = isLoadingEpisodes,
@@ -754,6 +784,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     onSaveProgress = { pos, dur ->
                                         viewModel.savePlaybackProgress(req, pos, dur)
                                     },
+                                    onSwitchEpisode = viewModel::switchPlayerEpisode,
                                     onBack = {
                                         navController.popBackStack(Routes.PLAYER, inclusive = true)
                                         viewModel.clearActivePlayer()
@@ -772,7 +803,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         ) {
             VideoSplashScreen(
                 videoResId = if (useTvSplash) R.raw.splash_tv else R.raw.splash_mobile,
-                onFinished = { showVideoSplash = false }
+                onFinished = {
+                    showVideoSplash = false
+                    viewModel.startInitialSyncIfNeeded()
+                }
             )
         }
     }

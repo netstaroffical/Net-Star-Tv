@@ -6,8 +6,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +24,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
@@ -37,8 +44,10 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -47,9 +56,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,37 +72,40 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.ContinueWatchingEntity
-import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaItem
 import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.RegionalPriority
 import com.example.data.model.StreamFormat
 import com.example.ui.components.ContinueWatchingCard
-import com.example.ui.components.FormatBadge
-import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.state.NetStarUiState
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
-import java.io.File
 import com.example.ui.theme.AmberGold
-import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
-import com.example.ui.theme.StarlightCyan
-import com.example.ui.theme.StellarViolet
+import java.io.File
 
+private const val SECTION_CONTINUE_WATCHING = "__continue_watching__"
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     uiState: NetStarUiState,
@@ -110,12 +124,18 @@ fun HomeScreen(
     onGoToLiveTv: () -> Unit,
     onGoToKids: () -> Unit,
     onGoToExtensions: () -> Unit,
-    onGoToSettings: () -> Unit
+    onGoToSettings: () -> Unit,
+    onSaveSectionOrder: (List<String>) -> Unit = {},
+    onResetSectionOrder: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState()
 ) {
-    var searchExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotBlank()) }
+    var reorderingKey by remember { mutableStateOf<String?>(null) }
+    var dialogSectionKey by remember { mutableStateOf<String?>(null) }
 
     val query = uiState.searchQuery.trim().lowercase()
     val activeProfile = uiState.settings.activeProfile
+    val bgColor = MaterialTheme.colorScheme.background
 
     // Home focuses FULL and FULL on Movies & Series catalogs!
     val moviesAndSeriesItems = remember(catalogItems, query) {
@@ -202,6 +222,42 @@ fun HomeScreen(
             }
     }
 
+    val catalogMap = remember(catalogGroups) {
+        catalogGroups.associate { (name, items) -> "cat_$name" to (name to items) }
+    }
+
+    val showContinueWatching = uiState.continueWatching.isNotEmpty() && query.isEmpty()
+
+    val availableSectionKeys = remember(showContinueWatching, catalogGroups) {
+        buildList {
+            if (showContinueWatching) add(SECTION_CONTINUE_WATCHING)
+            catalogGroups.forEach { (name, _) -> add("cat_$name") }
+        }
+    }
+
+    val orderedSectionKeys = remember(availableSectionKeys, uiState.settings.homeSectionOrder) {
+        val saved = uiState.settings.homeSectionOrder.filter { it in availableSectionKeys }
+        saved + availableSectionKeys.filter { it !in saved }
+    }
+
+    fun sectionDisplayName(key: String): String =
+        if (key == SECTION_CONTINUE_WATCHING) "Continue Watching"
+        else catalogMap[key]?.first ?: key.removePrefix("cat_")
+
+    fun moveSection(key: String, delta: Int) {
+        val mutable = orderedSectionKeys.toMutableList()
+        val idx = mutable.indexOf(key)
+        val target = idx + delta
+        if (idx in mutable.indices && target in mutable.indices) {
+            val tmp = mutable[idx]
+            mutable[idx] = mutable[target]
+            mutable[target] = tmp
+            // Preserve any currently hidden sections at the end so custom order isn't lost across filters
+            val hiddenSaved = uiState.settings.homeSectionOrder.filter { it !in mutable }
+            onSaveSectionOrder(mutable + hiddenSaved)
+        }
+    }
+
     val availableFilters = remember(moviesAndSeriesItems) {
         val dynamicCats = moviesAndSeriesItems.map { it.catalogName.ifBlank { "Movies" } }.distinct()
         (listOf("All", "Tamil", "Malayalam", "Movies", "Series") + dynamicCats).distinct()
@@ -214,10 +270,73 @@ fun HomeScreen(
         moviesAndSeriesItems.count { it.type == MediaType.SERIES || it.catalogName.contains("series", true) }
     }
 
+    dialogSectionKey?.let { key ->
+        val idx = orderedSectionKeys.indexOf(key)
+        val canMoveUp = idx > 0
+        val canMoveDown = idx in 0 until orderedSectionKeys.lastIndex
+        AlertDialog(
+            onDismissRequest = { dialogSectionKey = null },
+            title = { Text("Reorder \"${sectionDisplayName(key)}\"") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Position ${idx + 1} of ${orderedSectionKeys.size}. Long-press any heading on Mobile or TV remote OK to reorder directly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { moveSection(key, -1) },
+                            enabled = canMoveUp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("reorder_move_up_button")
+                        ) {
+                            Icon(Icons.Filled.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Move Up")
+                        }
+                        Button(
+                            onClick = { moveSection(key, 1) },
+                            enabled = canMoveDown,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("reorder_move_down_button")
+                        ) {
+                            Icon(Icons.Filled.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Move Down")
+                        }
+                    }
+                    if (uiState.settings.homeSectionOrder.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                onResetSectionOrder()
+                                dialogSectionKey = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Reset Default Order")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { dialogSectionKey = null }) {
+                    Text("Done")
+                }
+            }
+        )
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(bgColor),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         // Branded Atmospheric Header (No hardcoded sample movies!)
@@ -230,7 +349,7 @@ fun HomeScreen(
                             listOf(
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                 MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
-                                ObsidianBlack
+                                bgColor
                             )
                         )
                     )
@@ -278,7 +397,7 @@ fun HomeScreen(
                             Text(
                                 text = "NET STAR",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
                                 text = "LIVE TV · MOVIES",
@@ -292,17 +411,21 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { searchExpanded = !searchExpanded },
-                            modifier = Modifier.testTag("home_search_toggle")
+                            modifier = Modifier
+                                .tvIconFocusRing()
+                                .testTag("home_search_toggle")
                         ) {
                             Icon(
                                 imageVector = if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
                                 contentDescription = stringResource(R.string.cd_search),
-                                tint = Color.White
+                                tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
                         IconButton(
                             onClick = onOpenVpn,
-                            modifier = Modifier.testTag("home_vpn_button")
+                            modifier = Modifier
+                                .tvIconFocusRing()
+                                .testTag("home_vpn_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.VpnKey,
@@ -312,7 +435,9 @@ fun HomeScreen(
                         }
                         IconButton(
                             onClick = onSyncAll,
-                            modifier = Modifier.testTag("home_sync_button")
+                            modifier = Modifier
+                                .tvIconFocusRing()
+                                .testTag("home_sync_button")
                         ) {
                             if (uiState.isSyncingExtension) {
                                 CircularProgressIndicator(
@@ -324,7 +449,7 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Refresh,
                                     contentDescription = "Sync Movies & Series catalogs",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
@@ -338,7 +463,7 @@ fun HomeScreen(
                                 else MaterialTheme.colorScheme.outline
                             ),
                             modifier = Modifier
-                                .tvFocusable(shape = RoundedCornerShape(20.dp))
+                                .tvFocusable(shape = RoundedCornerShape(20.dp), focusedBorderColor = ShieldEmerald)
                                 .clickable(onClick = onGoToSettings)
                                 .testTag("home_adblock_pill")
                         ) {
@@ -433,7 +558,7 @@ fun HomeScreen(
                     QuickActionPill(
                         icon = Icons.Filled.Tv,
                         label = "Series ($seriesCount)",
-                        accent = StellarViolet,
+                        accent = MaterialTheme.colorScheme.secondary,
                         onClick = { onFilterChange("Series") },
                         tag = "quick_action_series"
                     )
@@ -469,7 +594,7 @@ fun HomeScreen(
                     QuickActionPill(
                         icon = Icons.Filled.Extension,
                         label = "Addons",
-                        accent = StellarViolet,
+                        accent = MaterialTheme.colorScheme.secondary,
                         onClick = onGoToExtensions,
                         tag = "quick_action_addons"
                     )
@@ -477,54 +602,10 @@ fun HomeScreen(
             }
         }
 
-        // Continue Watching Rail with One-Touch Remove
-        if (uiState.continueWatching.isNotEmpty() && query.isEmpty()) {
-            item(key = "continue_watching_header") {
-                SectionHeader(
-                    title = stringResource(R.string.home_continue_watching),
-                    subtitle = "Tap × on any card for one-touch remove",
-                    actionLabel = "Clear All",
-                    onActionClick = onClearContinueWatching,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 10.dp)
-                )
-            }
-            item(key = "continue_watching_rail") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.testTag("continue_watching_list")
-                ) {
-                    items(uiState.continueWatching, key = { it.mediaId }) { entry ->
-                        ContinueWatchingCard(
-                            entry = entry,
-                            onResume = {
-                                val fmt = runCatching { StreamFormat.valueOf(entry.formatName) }.getOrDefault(StreamFormat.AUTO)
-                                val type = runCatching { MediaType.valueOf(entry.mediaTypeName) }.getOrDefault(MediaType.MOVIE)
-                                onPlayRequest(
-                                    PlayerLaunchRequest(
-                                        mediaId = entry.mediaId,
-                                        title = entry.title,
-                                        subtitle = entry.subtitle,
-                                        streamUrl = entry.streamUrl,
-                                        format = fmt,
-                                        startPositionMs = entry.positionMs,
-                                        artworkRes = entry.artworkRes,
-                                        artworkUrl = entry.artworkUrl,
-                                        mediaType = type
-                                    )
-                                )
-                            },
-                            onRemove = { onRemoveContinueWatching(entry) }
-                        )
-                    }
-                }
-            }
-        }
-
         // Movies & Series Filter Bar (Full Movies & Series Home experience!)
         item(key = "home_filters") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(availableFilters) { filter ->
@@ -536,31 +617,219 @@ fun HomeScreen(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.primary
-                        )
+                        ),
+                        modifier = Modifier.tvFocusable(shape = RoundedCornerShape(8.dp))
                     )
                 }
             }
         }
 
-        if (catalogGroups.isNotEmpty()) {
-            catalogGroups.forEach { (catalogName, items) ->
-                item(key = "cat_header_$catalogName") {
-                    SectionHeader(
-                        title = catalogName,
-                        subtitle = "${items.size} title${if (items.size == 1) "" else "s"} · ExoPlayer & LibVLC ready",
-                        modifier = Modifier.padding(top = 12.dp, bottom = 10.dp)
-                    )
-                }
-                item(key = "cat_rail_$catalogName") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // Banner while actively reordering via D-Pad or long-press
+        if (reorderingKey != null) {
+            item(key = "reorder_mode_banner") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberGold.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        items(items, key = { it.id }) { item ->
-                            MediaPosterCard(
-                                item = item,
-                                onClick = { onItemClick(item) }
+                        Text(
+                            text = "Reorder mode: D-Pad Up/Down or arrows to move · OK/Back to save",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AmberGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { reorderingKey = null }) {
+                            Text("Done", color = AmberGold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reorderable Home Sections (Continue Watching + every Catalog row)
+        if (orderedSectionKeys.isNotEmpty()) {
+            orderedSectionKeys.forEachIndexed { index, key ->
+                val isReorderingThis = reorderingKey == key
+                val canMoveUp = index > 0
+                val canMoveDown = index < orderedSectionKeys.lastIndex
+
+                val headingTitle = if (key == SECTION_CONTINUE_WATCHING) {
+                    null // resolved in composable with stringResource
+                } else {
+                    catalogMap[key]?.first ?: "Catalog"
+                }
+
+                item(key = "hdr_$key") {
+                    val resolvedTitle = headingTitle ?: stringResource(R.string.home_continue_watching)
+                    val resolvedSubtitle = if (key == SECTION_CONTINUE_WATCHING) {
+                        if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                        else "Tap × on any card · Hold heading to reorder"
+                    } else {
+                        val count = catalogMap[key]?.second?.size ?: 0
+                        if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                        else "$count title${if (count == 1) "" else "s"} · Hold heading to reorder"
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isReorderingThis) AmberGold.copy(alpha = 0.12f) else Color.Transparent,
+                        border = if (isReorderingThis) BorderStroke(1.5.dp, AmberGold) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 6.dp)
+                            .tvFocusable(
+                                shape = RoundedCornerShape(12.dp),
+                                focusedBorderColor = if (isReorderingThis) AmberGold else MaterialTheme.colorScheme.primary,
+                                focusedScale = 1.01f
                             )
+                            .onPreviewKeyEvent { event ->
+                                if (reorderingKey == key && event.type == KeyEventType.KeyDown) {
+                                    when (event.key) {
+                                        Key.DirectionUp -> {
+                                            moveSection(key, -1)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            moveSection(key, 1)
+                                            true
+                                        }
+                                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Back -> {
+                                            reorderingKey = null
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else false
+                            }
+                            .combinedClickable(
+                                onClick = {
+                                    if (reorderingKey == key) reorderingKey = null
+                                },
+                                onLongClick = {
+                                    reorderingKey = key
+                                    dialogSectionKey = key
+                                }
+                            )
+                            .testTag("section_header_$key")
+                    ) {
+                        SectionHeader(
+                            title = resolvedTitle,
+                            subtitle = resolvedSubtitle,
+                            actionLabel = if (!isReorderingThis && key == SECTION_CONTINUE_WATCHING) "Clear All" else null,
+                            onActionClick = if (!isReorderingThis && key == SECTION_CONTINUE_WATCHING) onClearContinueWatching else null,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            trailingContent = {
+                                if (isReorderingThis) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { moveSection(key, -1) },
+                                            enabled = canMoveUp,
+                                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = AmberGold)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.ArrowUpward,
+                                                contentDescription = "Move $resolvedTitle up",
+                                                tint = if (canMoveUp) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { moveSection(key, 1) },
+                                            enabled = canMoveDown,
+                                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = AmberGold)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.ArrowDownward,
+                                                contentDescription = "Move $resolvedTitle down",
+                                                tint = if (canMoveDown) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { reorderingKey = null },
+                                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = ShieldEmerald)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Save section order",
+                                                tint = ShieldEmerald
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            reorderingKey = key
+                                            dialogSectionKey = key
+                                        },
+                                        modifier = Modifier
+                                            .tvIconFocusRing()
+                                            .testTag("section_reorder_btn_$key")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.SwapVert,
+                                            contentDescription = "Reorder $resolvedTitle",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (key == SECTION_CONTINUE_WATCHING) {
+                    item(key = "rail_$key") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("continue_watching_list")
+                        ) {
+                            items(uiState.continueWatching, key = { it.mediaId }) { entry ->
+                                ContinueWatchingCard(
+                                    entry = entry,
+                                    onResume = {
+                                        val fmt = runCatching { StreamFormat.valueOf(entry.formatName) }.getOrDefault(StreamFormat.AUTO)
+                                        val type = runCatching { MediaType.valueOf(entry.mediaTypeName) }.getOrDefault(MediaType.MOVIE)
+                                        onPlayRequest(
+                                            PlayerLaunchRequest(
+                                                mediaId = entry.mediaId,
+                                                title = entry.title,
+                                                subtitle = entry.subtitle,
+                                                streamUrl = entry.streamUrl,
+                                                format = fmt,
+                                                startPositionMs = entry.positionMs,
+                                                artworkRes = entry.artworkRes,
+                                                artworkUrl = entry.artworkUrl,
+                                                mediaType = type
+                                            )
+                                        )
+                                    },
+                                    onRemove = { onRemoveContinueWatching(entry) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val itemsForCat = catalogMap[key]?.second.orEmpty()
+                    item(key = "rail_$key") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(itemsForCat, key = { it.id }) { item ->
+                                MediaPosterCard(
+                                    item = item,
+                                    onClick = { onItemClick(item) }
+                                )
+                            }
                         }
                     }
                 }
@@ -598,14 +867,14 @@ fun HomeScreen(
                             text = if (uiState.isSyncingExtension) "Loading Movies & Series..."
                             else "Sync Movies & Series Catalogs",
                             style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = "Tap Refresh or add a Stremio addon / torrent bridge to populate full Movies & Series catalogs on Home.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

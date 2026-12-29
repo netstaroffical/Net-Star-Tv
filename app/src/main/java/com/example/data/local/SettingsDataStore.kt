@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppSettings
 import com.example.data.model.DohProviderOption
+import com.example.data.model.NetStarThemeMode
 import com.example.data.model.NetStarThemePreset
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoPlayerEngine
@@ -47,10 +48,12 @@ class SettingsDataStore(private val context: Context) {
         val HTTPS_ONLY_LINKS = booleanPreferencesKey("https_only_links")
         val PREFERRED_VPN_PACKAGE = stringPreferencesKey("preferred_vpn_package")
         val THEME_PRESET_NAME = stringPreferencesKey("theme_preset_name")
+        val THEME_MODE_NAME = stringPreferencesKey("theme_mode_name")
         val PREFERRED_PLAYER_ENGINE = stringPreferencesKey("preferred_player_engine")
         val DEFAULT_AUDIO_BOOST = stringPreferencesKey("default_audio_boost_percent")
         val PROFILES_JSON = stringPreferencesKey("profiles_json")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
     }
 
     val settingsFlow: Flow<AppSettings> = context.netStarDataStore.data.map { prefs ->
@@ -71,7 +74,9 @@ class SettingsDataStore(private val context: Context) {
             autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             preferHardwareDecoder = prefs[Keys.PREFER_HW_DECODER] ?: true,
             wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
-            webBridgeHomeUrl = prefs[Keys.WEB_BRIDGE_HOME_URL] ?: "https://peach.blender.org/download/",
+            webBridgeHomeUrl = prefs[Keys.WEB_BRIDGE_HOME_URL]
+                ?.takeIf { it.isNotBlank() && !it.contains("peach.blender.org", ignoreCase = true) }
+                ?: "https://duckduckgo.com/",
             profileName = activeName,
             autoReloadEnabled = prefs[Keys.AUTO_RELOAD_ENABLED] ?: true,
             autoUpdateReposEnabled = prefs[Keys.AUTO_UPDATE_REPOS_ENABLED] ?: true,
@@ -80,10 +85,12 @@ class SettingsDataStore(private val context: Context) {
             httpsOnlyLinks = prefs[Keys.HTTPS_ONLY_LINKS] ?: true,
             preferredVpnPackage = prefs[Keys.PREFERRED_VPN_PACKAGE] ?: "ch.protonvpn.android",
             themePresetName = prefs[Keys.THEME_PRESET_NAME] ?: NetStarThemePreset.STARLIGHT_CYAN.name,
+            themeModeName = prefs[Keys.THEME_MODE_NAME] ?: NetStarThemeMode.DARK.name,
             preferredPlayerEngineName = prefs[Keys.PREFERRED_PLAYER_ENGINE] ?: VideoPlayerEngine.AUTO.name,
             defaultAudioBoostPercent = prefs[Keys.DEFAULT_AUDIO_BOOST]?.toIntOrNull()?.coerceIn(100, 200) ?: 100,
             profiles = profiles,
-            activeProfileId = activeId
+            activeProfileId = activeId,
+            homeSectionOrder = parseStringList(prefs[Keys.HOME_SECTION_ORDER])
         )
     }
 
@@ -192,12 +199,37 @@ class SettingsDataStore(private val context: Context) {
         context.netStarDataStore.edit { it[Keys.THEME_PRESET_NAME] = name }
     }
 
+    suspend fun setThemeModeName(name: String) {
+        context.netStarDataStore.edit { it[Keys.THEME_MODE_NAME] = name }
+    }
+
     suspend fun setPreferredPlayerEngine(engine: VideoPlayerEngine) {
         context.netStarDataStore.edit { it[Keys.PREFERRED_PLAYER_ENGINE] = engine.name }
     }
 
     suspend fun setDefaultAudioBoostPercent(percent: Int) {
         context.netStarDataStore.edit { it[Keys.DEFAULT_AUDIO_BOOST] = percent.coerceIn(100, 200).toString() }
+    }
+
+    suspend fun setHomeSectionOrder(order: List<String>) {
+        val arr = JSONArray()
+        order.distinct().forEach { key ->
+            if (key.isNotBlank()) arr.put(key)
+        }
+        context.netStarDataStore.edit { it[Keys.HOME_SECTION_ORDER] = arr.toString() }
+    }
+
+    private fun parseStringList(rawJson: String?): List<String> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun selectProfile(profileId: String) {

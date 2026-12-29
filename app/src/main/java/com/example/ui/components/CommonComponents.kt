@@ -51,10 +51,11 @@ import java.util.Locale
 
 fun Modifier.tvFocusable(
     shape: Shape = RoundedCornerShape(14.dp),
-    focusedBorderColor: Color = StarlightCyan,
+    focusedBorderColor: Color? = null,
     focusedScale: Float = 1.03f
 ): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
+    val resolvedColor = focusedBorderColor ?: MaterialTheme.colorScheme.primary
     this
         .graphicsLayer {
             scaleX = if (isFocused) focusedScale else 1f
@@ -62,11 +63,37 @@ fun Modifier.tvFocusable(
         }
         .border(
             width = if (isFocused) 2.5.dp else 0.dp,
-            color = if (isFocused) focusedBorderColor else Color.Transparent,
+            color = if (isFocused) resolvedColor else Color.Transparent,
             shape = shape
         )
-        .onFocusChanged { isFocused = it.isFocused }
-        .focusable()
+        .onFocusChanged { isFocused = it.hasFocus || it.isFocused }
+}
+
+/**
+ * Circular crisp focus ring specifically for IconButton controls (Favorite, Delete, Back, etc.)
+ * on Android TV / Fire TV remotes without introducing a competing focus node.
+ */
+fun Modifier.tvIconFocusRing(
+    focusedBorderColor: Color? = null,
+    focusedScale: Float = 1.12f
+): Modifier = composed {
+    var isFocused by remember { mutableStateOf(false) }
+    val resolvedColor = focusedBorderColor ?: MaterialTheme.colorScheme.primary
+    this
+        .graphicsLayer {
+            scaleX = if (isFocused) focusedScale else 1f
+            scaleY = if (isFocused) focusedScale else 1f
+        }
+        .border(
+            width = if (isFocused) 2.5.dp else 0.dp,
+            color = if (isFocused) resolvedColor else Color.Transparent,
+            shape = CircleShape
+        )
+        .background(
+            color = if (isFocused) resolvedColor.copy(alpha = 0.16f) else Color.Transparent,
+            shape = CircleShape
+        )
+        .onFocusChanged { isFocused = it.hasFocus || it.isFocused }
 }
 
 @Composable
@@ -97,8 +124,8 @@ fun NetStarArtwork(
 fun FormatBadge(
     text: String,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-    contentColor: Color = StarlightCyan
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+    contentColor: Color = MaterialTheme.colorScheme.primary
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -150,7 +177,8 @@ fun SectionHeader(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     actionLabel: String? = null,
-    onActionClick: (() -> Unit)? = null
+    onActionClick: (() -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -167,7 +195,12 @@ fun SectionHeader(
                         .height(18.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(
-                            Brush.verticalGradient(listOf(StarlightCyan, StellarViolet))
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.secondary
+                                )
+                            )
                         )
                 )
                 Spacer(Modifier.width(8.dp))
@@ -188,19 +221,24 @@ fun SectionHeader(
                 )
             }
         }
-        if (actionLabel != null && onActionClick != null) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color.Transparent,
-                modifier = Modifier.clickable(onClick = onActionClick)
-            ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (actionLabel != null && onActionClick != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .tvFocusable(shape = RoundedCornerShape(10.dp))
+                        .clickable(onClick = onActionClick)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                    )
+                }
             }
+            trailingContent?.invoke()
         }
     }
 }

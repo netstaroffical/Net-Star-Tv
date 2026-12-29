@@ -27,6 +27,19 @@ data class ExtensionSyncResult(
     val message: String
 )
 
+data class ResolvedMetadata(
+    val title: String? = null,
+    val description: String? = null,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val year: String? = null,
+    val rating: String? = null,
+    val matchedMetaId: String? = null,
+    val matchedMetaType: String? = null,
+    val matchedMetaBaseUrl: String? = null,
+    val episodes: List<EpisodeItem> = emptyList()
+)
+
 class ExtensionManifestFetcher {
 
     companion object {
@@ -41,9 +54,138 @@ class ExtensionManifestFetcher {
         }
 
         fun isResolveMarker(url: String): Boolean = url.startsWith(RESOLVE_SCHEME)
+
+        fun isCncVerseBridge(nameOrUrl: String): Boolean {
+            val lower = nameOrUrl.lowercase()
+            return lower.contains("cncverse") || lower.contains("cncverse.dpdns.org")
+        }
+
+        fun isMetadataAddon(ext: ExtensionEntity): Boolean {
+            val combined = "${ext.id} ${ext.name} ${ext.endpointUrl}".lowercase()
+            return !isCncVerseBridge(combined) && (
+                ext.id == "ext_db_aiometadata" ||
+                    combined.contains("aiometadata") ||
+                    combined.contains("aiostreams") ||
+                    combined.contains("cinemeta") ||
+                    combined.contains("tmdb") ||
+                    combined.contains("metadata")
+                )
+        }
+
+        private val noiseRegex = Regex(
+            """(\[[^\]]*\]|\([^)]*\)|\b(4k|2160p|1080p|720p|480p|360p|hdr|hdr10|dv|dolby|atmos|web-?dl|webrip|hdrip|bluray|brrip|x264|x265|hevc|aac|esub|msub|dual\s*audio|multi\s*audio|hindi|tamil|malayalam|telugu|english|dubbed|subbed|season\s*\d+|s\d{1,2}\s*e?\d{0,2}|complete|uncut|extended)\b)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun normalizeMatchTitle(raw: String): String {
+            val cleaned = raw
+                .replace(noiseRegex, " ")
+                .replace(Regex("[^a-zA-Z0-9\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .lowercase()
+            return cleaned.ifBlank {
+                raw.replace(Regex("[^a-zA-Z0-9\\s]"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .lowercase()
+            }
+        }
+
+        fun cleanSearchQuery(raw: String): String {
+            return raw
+                .replace(noiseRegex, " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { raw.trim() }
+        }
+
+        fun scoreTitleMatch(
+            queryRaw: String,
+            candidateRaw: String,
+            yearHint: String? = null,
+            candidateYear: String? = null
+        ): Int {
+            val q = normalizeMatchTitle(queryRaw)
+            val c = normalizeMatchTitle(candidateRaw)
+            if (q.isBlank() || c.isBlank()) return 0
+
+            val baseScore = when {
+                q == c -> 1000
+                c.startsWith(q) || q.startsWith(c) -> 760
+                c.contains(q) || q.contains(c) -> 620
+                else -> {
+                    val qTokens = q.split(" ").filter { it.length > 1 }.toSet()
+                    val cTokens = c.split(" ").filter { it.length > 1 }.toSet()
+                    if (qTokens.isEmpty() || cTokens.isEmpty()) 0
+                    else {
+                        val overlap = qTokens.intersect(cTokens).size
+                        val union = qTokens.union(cTokens).size
+                        ((overlap.toDouble() / union.toDouble()) * 550.0).toInt()
+                    }
+                }
+            }
+            if (baseScore == 0) return 0
+            val yHint = Regex("\\b(19|20)\\d{2}\\b").find(yearHint.orEmpty())?.value
+            val yCand = Regex("\\b(19|20)\\d{2}\\b").find(candidateYear.orEmpty())?.value
+            val yearBonus = when {
+                yHint != null && yCand != null && yHint == yCand -> 120
+                yHint != null && yCand != null && yHint != yCand -> -80
+                else -> 0
+            }
+            return (baseScore + yearBonus).coerceAtLeast(0)
+        }
+
+        private val promoKeywords = listOf(
+            "support the pr",
+            "support the project",
+            "support us",
+            "december goal",
+            "monthly goal",
+            "goal:",
+            "$",
+            "donate",
+            "donation",
+            "patreon",
+            "ko-fi",
+            "kofi",
+            "buymeacoffee",
+            "buy me a coffee",
+            "paypal",
+            "upi",
+            "telegram",
+            "join our",
+            "discord.gg"
+        )
+
+        fun isPromoOrInvalidStream(title: String, description: String = "", url: String = ""): Boolean {
+            val combined = "$title $description".lowercase()
+            if (promoKeywords.any { combined.contains(it) }) return true
+            val cleanUrl = url.trim().lowercase()
+            if (cleanUrl.isNotEmpty() &&
+                !cleanUrl.startsWith("http://") &&
+                !cleanUrl.startsWith("https://") &&
+                !cleanUrl.startsWith("rtsp://") &&
+                !cleanUrl.startsWith("rtmp://") &&
+                !cleanUrl.startsWith("magnet:")
+            ) {
+                return true
+            }
+            if (cleanUrl.contains("ko-fi.com") ||
+                cleanUrl.contains("patreon.com") ||
+                cleanUrl.contains("buymeacoffee.com") ||
+                cleanUrl.contains("paypal.com") ||
+                cleanUrl.contains("paypal.me") ||
+                cleanUrl.contains("t.me/")
+            ) {
+                return true
+            }
+            return false
+        }
     }
 
     private val client get() = NetStarHttpClient.sharedClient
+    private val searchCatalogCache = mutableMapOf<String, List<Pair<String, String>>>()
 
     suspend fun fetchAndParse(
         rawUrl: String,
@@ -51,7 +193,8 @@ class ExtensionManifestFetcher {
         customName: String? = null,
         catalogName: String? = null,
         favoriteChannelIds: Set<String> = emptySet(),
-        existingExtensionId: String? = null
+        existingExtensionId: String? = null,
+        skipMediaCatalogs: Boolean = false
     ): Result<ExtensionSyncResult> = withContext(Dispatchers.IO) {
         val cleanUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(rawUrl)
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
@@ -197,7 +340,8 @@ class ExtensionManifestFetcher {
                             overrideCatalogName = catalogName,
                             extensionId = resolvedId,
                             favoriteChannelIds = favoriteChannelIds,
-                            routeLiveToOthers = preferredType != ExtensionType.M3U_PLAYLIST
+                            routeLiveToOthers = preferredType != ExtensionType.M3U_PLAYLIST,
+                            skipMediaCatalogs = skipMediaCatalogs
                         )
                     }
 
@@ -246,7 +390,8 @@ class ExtensionManifestFetcher {
         overrideCatalogName: String?,
         extensionId: String,
         favoriteChannelIds: Set<String> = emptySet(),
-        routeLiveToOthers: Boolean = true
+        routeLiveToOthers: Boolean = true,
+        skipMediaCatalogs: Boolean = false
     ): ExtensionSyncResult {
         val json = JSONObject(jsonText)
         val name = customName?.takeIf { it.isNotBlank() }
@@ -257,10 +402,13 @@ class ExtensionManifestFetcher {
         val desc = json.optString("description", "Custom media extension manifest").ifBlank { "Custom media extension" }
         val addonBaseUrl = url.substringBefore("/manifest.json").trimEnd('/')
 
+        // Cache search-capable catalogs so both AIOMetadata title-match fallback and CNCVerse stream search are instant
+        cacheSearchCatalogs(addonBaseUrl, json.optJSONArray("catalogs"))
+
         val catalogItems = mutableListOf<CustomMediaEntity>()
         val bridgeLiveChannels = mutableListOf<LiveChannelEntity>()
 
-        // 0) Extract any live TV channels declared inside bridge JSON payloads -> Live TV "Others"
+        // 0) Extract any live TV channels declared inside bridge JSON payloads
         val liveArr = json.optJSONArray("liveChannels") ?: json.optJSONArray("channels")
         if (liveArr != null) {
             bridgeLiveChannels.addAll(
@@ -276,14 +424,16 @@ class ExtensionManifestFetcher {
             )
         }
 
-        // 1) Parse inline metas/items/streams/torrents if present
+        // 1) Parse inline metas/items/streams/torrents if present (skip movie/series metadata for CNCVerse Bridge)
         val inlineMetas = json.optJSONArray("metas")
             ?: json.optJSONArray("items")
             ?: json.optJSONArray("streams")
             ?: json.optJSONArray("torrents")
         if (inlineMetas != null) {
-            val inlineCatalog = overrideCatalogName?.takeIf { it.isNotBlank() } ?: name
-            catalogItems.addAll(parseMetaArray(inlineMetas, name, inlineCatalog, addonBaseUrl, "movie"))
+            if (!skipMediaCatalogs) {
+                val inlineCatalog = overrideCatalogName?.takeIf { it.isNotBlank() } ?: name
+                catalogItems.addAll(parseMetaArray(inlineMetas, name, inlineCatalog, addonBaseUrl, "movie"))
+            }
             if (routeLiveToOthers) {
                 bridgeLiveChannels.addAll(
                     extractLiveChannelsFromJson(
@@ -320,6 +470,11 @@ class ExtensionManifestFetcher {
                 val catNameRaw = catObj.optString("name").trim()
                     .ifBlank { catId }
                 val isLiveCatalog = isLiveTvCatalog(catType, catId, catNameRaw)
+
+                // CNCVerse Bridge is kept strictly for playable stream URLs + Live TV (never movie/series metadata on Home)
+                if (skipMediaCatalogs && !isLiveCatalog) {
+                    continue
+                }
 
                 val finalCatalogName = when {
                     isLiveCatalog && routeLiveToOthers -> "Others"
@@ -453,12 +608,13 @@ class ExtensionManifestFetcher {
 
         val statusMsg = buildString {
             when {
+                skipMediaCatalogs -> append("Stream bridge ready (metadata via AIOMetadata)")
                 fetchedCatalogCount > 0 -> append("Synced $totalItems titles from $fetchedCatalogCount catalog(s)")
                 resolvedType == ExtensionType.CLOUDSTREAM_REPO -> append("Metadata only (.cs3 runtime execution disabled)")
                 else -> append("Manifest verified (${resolvedType.label})")
             }
             if (distinctLive.isNotEmpty()) {
-                append(" · ${distinctLive.size} Live → Others")
+                append(" · ${distinctLive.size} Live TV")
             }
             if (failedCatalogCount > 0) {
                 append(" · $failedCatalogCount failed")
@@ -472,7 +628,9 @@ class ExtensionManifestFetcher {
             version = version,
             typeName = resolvedType.name,
             endpointUrl = url,
-            description = desc,
+            description = if (skipMediaCatalogs) {
+                "Playable stream URL bridge (movie & series metadata fetched from AIOMetadata)."
+            } else desc,
             isEnabled = true,
             itemCount = (totalItems + distinctLive.size).coerceAtLeast(json.optJSONArray("catalogs")?.length() ?: 0),
             lastSyncedAt = System.currentTimeMillis(),
@@ -482,8 +640,75 @@ class ExtensionManifestFetcher {
             extension = ext,
             liveChannels = distinctLive,
             catalogItems = sortedMedia,
-            message = "Loaded $name ($totalItems titles${if (distinctLive.isNotEmpty()) ", ${distinctLive.size} live → Others" else ""}${if (failedCatalogCount > 0) ", $failedCatalogCount failed" else ""})"
+            message = if (skipMediaCatalogs) {
+                "$name ready for streams${if (distinctLive.isNotEmpty()) " (${distinctLive.size} live TV)" else ""}"
+            } else {
+                "Loaded $name ($totalItems titles${if (distinctLive.isNotEmpty()) ", ${distinctLive.size} live TV" else ""}${if (failedCatalogCount > 0) ", $failedCatalogCount failed" else ""})"
+            }
         )
+    }
+
+    private fun cacheSearchCatalogs(addonBaseUrl: String, catalogsArr: JSONArray?) {
+        if (catalogsArr == null || !addonBaseUrl.startsWith("http", true)) return
+        val searchCats = mutableListOf<Pair<String, String>>()
+        for (i in 0 until catalogsArr.length()) {
+            val cat = catalogsArr.optJSONObject(i) ?: continue
+            val type = cat.optString("type").trim()
+            val id = cat.optString("id").trim()
+            if (type.isEmpty() || id.isEmpty()) continue
+            val extras = cat.optJSONArray("extra")
+            var supportsSearch = false
+            if (extras != null) {
+                for (j in 0 until extras.length()) {
+                    if (extras.optJSONObject(j)?.optString("name").equals("search", true)) {
+                        supportsSearch = true
+                        break
+                    }
+                }
+            }
+            if (supportsSearch || id.contains("search", true)) {
+                searchCats.add(type to id)
+            }
+        }
+        if (searchCats.isNotEmpty()) {
+            synchronized(searchCatalogCache) {
+                searchCatalogCache[addonBaseUrl.trimEnd('/')] = searchCats.distinct()
+            }
+        }
+    }
+
+    private fun getSearchCatalogsForAddon(addonBaseUrl: String, targetType: String): List<Pair<String, String>> {
+        val cleanBase = addonBaseUrl.trimEnd('/')
+        val cached = synchronized(searchCatalogCache) { searchCatalogCache[cleanBase] }
+        if (cached != null && cached.isNotEmpty()) {
+            val sameType = cached.filter { it.first.equals(targetType, true) }
+            val otherTypes = cached.filterNot { it.first.equals(targetType, true) }
+            return (sameType + otherTypes).distinct()
+        }
+        // Fetch manifest lazily once to discover exact search-capable catalogs
+        try {
+            val manifestReq = Request.Builder()
+                .url("$cleanBase/manifest.json")
+                .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                .build()
+            client.newCall(manifestReq).execute().use { res ->
+                if (res.isSuccessful) {
+                    val body = res.body?.string().orEmpty()
+                    if (body.trimStart().startsWith("{")) {
+                        cacheSearchCatalogs(cleanBase, JSONObject(body).optJSONArray("catalogs"))
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Lazy manifest search discovery failed for $cleanBase: ${e.message}")
+        }
+        val refreshed = synchronized(searchCatalogCache) { searchCatalogCache[cleanBase] }
+        if (!refreshed.isNullOrEmpty()) {
+            val sameType = refreshed.filter { it.first.equals(targetType, true) }
+            val otherTypes = refreshed.filterNot { it.first.equals(targetType, true) }
+            return (sameType + otherTypes).distinct()
+        }
+        return listOf(targetType to "top", targetType to "search", targetType to "popular")
     }
 
     private fun isLiveTvCatalog(catType: String, catId: String, catName: String): Boolean {
@@ -557,7 +782,7 @@ class ExtensionManifestFetcher {
                 ?: M3uParser.cleanLabelOrNull(obj.optString("group-title"))
                 ?: M3uParser.cleanLabelOrNull(rawGenre)
 
-            val resolvedBucket = M3uParser.resolveChannelCatalog(
+            val resolvedBucket = M3uParser.resolveBridgeCatalog(
                 rawGroup = rawGroup,
                 sourceCatalogName = resolvedSourceCatalog,
                 addonOrPlaylistName = resolvedAddonName
@@ -565,7 +790,7 @@ class ExtensionManifestFetcher {
             val displayCategory = rawGroup
                 ?: resolvedSourceCatalog
                 ?: resolvedAddonName
-                ?: "Others"
+                ?: "Bridge Live TV"
 
             val stableKey = "$sourceName|$resolvedBucket|$chName|${stremioId ?: finalStreamUrl}"
             val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
@@ -631,6 +856,8 @@ class ExtensionManifestFetcher {
             val desc = obj.optString("description").trim()
                 .ifBlank { obj.optString("overview").trim() }
                 .ifBlank { obj.optString("plot").trim() }
+
+            if (isPromoOrInvalidStream(title, desc, streamUrl)) continue
 
             // Preserve & index regional language tags (TA/Tamil, ML/Malayalam) in subtitle so they are never lost
             val rawGenres = obj.optJSONArray("genres")?.let { arr ->
@@ -774,7 +1001,13 @@ class ExtensionManifestFetcher {
                         .ifBlank { s.optString("externalUrl") }
                         .takeIf { it.startsWith("http", true) || it.startsWith("rtsp", true) || it.startsWith("rtmp", true) }
                         ?: continue
-                    val label = s.optString("title").ifBlank { s.optString("name").ifBlank { "Live Stream" } }
+                    val rawTitle = s.optString("title").ifBlank { s.optString("name").ifBlank { "Live Stream" } }
+                    val rawDesc = s.optString("description")
+                    if (isPromoOrInvalidStream(rawTitle, rawDesc, directUrl)) {
+                        Log.d(TAG, "Filtered promo/non-video live stream: $rawTitle")
+                        continue
+                    }
+                    val label = rawTitle
                     val quality = s.optString("name").ifBlank { StreamFormat.detect(directUrl).badge }
                     val headers = parseStreamHeaders(s)
                     val (drmType, drmKey) = parseStreamDrm(s)
@@ -797,177 +1030,464 @@ class ExtensionManifestFetcher {
     }
 
     /**
-     * Fetch full web series metadata & episode list from /meta/{type}/{id}.json.
-     * Queries the item's originating addon (e.g., CNCVerse) first, then enabled metadata addons (e.g., AIOMetadata).
+     * Fetch movie or web series metadata (title, poster, banner, description, year, rating,
+     * seasons & full episode list) STRICTLY from AIOMetadata / non-CNCVerse metadata addons.
+     *
+     * Fallback: if direct ID lookup fails or returns no episodes for a series (e.g., a single
+     * item coming from CNCVerse with a custom ID and no episodes), searches AIOMetadata by title
+     * to match the show/movie and pull its proper metadata and Season & Episode list.
      */
-    suspend fun fetchSeriesMeta(
+    suspend fun fetchMetadataFromAio(
         addons: List<ExtensionEntity>,
-        preferredBaseUrl: String?,
         stremioType: String,
-        stremioId: String
-    ): Pair<String?, List<EpisodeItem>> = withContext(Dispatchers.IO) {
-        val candidateBases = buildList {
-            preferredBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http", true) }?.let { add(it) }
-            addons.filter {
-                it.isEnabled &&
-                    (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
-                    it.endpointUrl.contains("manifest.json", true)
-            }.forEach { addon ->
-                val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
-                if (base.startsWith("http", true) && base !in this) add(base)
+        stremioId: String?,
+        titleHint: String,
+        yearHint: String? = null,
+        isSeries: Boolean = false
+    ): ResolvedMetadata = withContext(Dispatchers.IO) {
+        val targetType = if (isSeries || stremioType.equals("series", true)) "series" else "movie"
+
+        // Strictly exclude CNCVerse Bridge from ALL metadata lookups!
+        val metaAddons = addons.filter {
+            it.isEnabled &&
+                (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
+                it.endpointUrl.contains("manifest.json", true) &&
+                !isCncVerseBridge("${it.id} ${it.name} ${it.endpointUrl}")
+        }.sortedByDescending { if (isMetadataAddon(it)) 1 else 0 }
+
+        val metaBases = metaAddons
+            .map { it.endpointUrl.substringBefore("/manifest.json").trimEnd('/') }
+            .filter { it.startsWith("http", true) }
+            .distinct()
+
+        var bestPartial = ResolvedMetadata()
+
+        // 1) Direct ID lookup against AIOMetadata (if ID is present)
+        val cleanId = stremioId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId != null) {
+            val encodedType = URLEncoder.encode(targetType, "UTF-8")
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            for (base in metaBases) {
+                val parsed = fetchMetaObject(base, encodedType, encodedId, cleanId) ?: continue
+                if (parsed.episodes.isNotEmpty() || (!isSeries && !parsed.description.isNullOrBlank())) {
+                    Log.d(TAG, "AIOMetadata direct hit for $cleanId ($targetType) from $base: ${parsed.episodes.size} eps")
+                    return@withContext parsed
+                }
+                if (bestPartial.description.isNullOrBlank() && !parsed.description.isNullOrBlank()) {
+                    bestPartial = parsed
+                }
             }
         }
 
-        val encodedType = URLEncoder.encode(stremioType, "UTF-8")
-        val encodedId = URLEncoder.encode(stremioId, "UTF-8")
-        var fallbackDescription: String? = null
+        // 2) Fallback: Title-match against AIOMetadata search catalogs (handles CNCVerse single items w/o episodes!)
+        val cleanQuery = cleanSearchQuery(titleHint)
+        if (cleanQuery.isNotBlank()) {
+            for (base in metaBases) {
+                val match = searchBestCatalogMatch(
+                    addonBaseUrl = base,
+                    targetType = targetType,
+                    queryTitle = cleanQuery,
+                    yearHint = yearHint,
+                    minScore = 380
+                ) ?: continue
 
-        for (base in candidateBases) {
-            val metaEndpoint = "$base/meta/$encodedType/$encodedId.json"
+                val (matchedType, matchedId) = match
+                val encodedType = URLEncoder.encode(matchedType, "UTF-8")
+                val encodedId = URLEncoder.encode(matchedId, "UTF-8")
+                val parsed = fetchMetaObject(base, encodedType, encodedId, matchedId)
+                if (parsed != null) {
+                    Log.d(
+                        TAG,
+                        "AIOMetadata title-match fallback '$cleanQuery' -> $matchedId ($matchedType) from $base: ${parsed.episodes.size} eps"
+                    )
+                    if (parsed.episodes.isNotEmpty() || !isSeries || !parsed.description.isNullOrBlank()) {
+                        return@withContext parsed
+                    }
+                    if (bestPartial.matchedMetaId == null) {
+                        bestPartial = parsed
+                    }
+                }
+            }
+        }
+
+        bestPartial
+    }
+
+    private fun fetchMetaObject(
+        base: String,
+        encodedType: String,
+        encodedId: String,
+        rawId: String
+    ): ResolvedMetadata? {
+        val metaEndpoint = "$base/meta/$encodedType/$encodedId.json"
+        return try {
+            val req = Request.Builder()
+                .url(metaEndpoint)
+                .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    Log.w(TAG, "AIOMetadata HTTP ${res.code} from $metaEndpoint")
+                    return@use null
+                }
+                val body = res.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use null
+                val metaObj = JSONObject(body).optJSONObject("meta") ?: return@use null
+
+                val title = metaObj.optString("name")
+                    .ifBlank { metaObj.optString("title") }
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+                val desc = metaObj.optString("description")
+                    .ifBlank { metaObj.optString("overview") }
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+                val poster = metaObj.optString("poster").takeIf { it.startsWith("http") }
+                val backdrop = metaObj.optString("background")
+                    .ifBlank { metaObj.optString("backdrop") }
+                    .takeIf { it.startsWith("http") }
+                    ?: poster
+                val year = metaObj.optString("releaseInfo")
+                    .ifBlank { metaObj.optString("year") }
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+                val rating = metaObj.optString("imdbRating").trim().takeIf { it.isNotBlank() }
+                val metaType = metaObj.optString("type").trim().ifBlank { URLDecoder.decode(encodedType, "UTF-8") }
+
+                val episodes = mutableListOf<EpisodeItem>()
+                val videosArr = metaObj.optJSONArray("videos")
+                if (videosArr != null) {
+                    parseEpisodesFromJsonArray(videosArr, rawId, 1, episodes)
+                }
+                val flatEpisodesArr = metaObj.optJSONArray("episodes")
+                if (flatEpisodesArr != null) {
+                    parseEpisodesFromJsonArray(flatEpisodesArr, rawId, 1, episodes)
+                }
+                val seasonsArr = metaObj.optJSONArray("seasons")
+                if (seasonsArr != null) {
+                    for (sIdx in 0 until seasonsArr.length()) {
+                        val seasonObj = seasonsArr.optJSONObject(sIdx) ?: continue
+                        val seasonNum = seasonObj.optInt("season", seasonObj.optInt("number", sIdx + 1)).coerceAtLeast(1)
+                        val nestedEps = seasonObj.optJSONArray("episodes")
+                            ?: seasonObj.optJSONArray("videos")
+                            ?: continue
+                        parseEpisodesFromJsonArray(nestedEps, rawId, seasonNum, episodes)
+                    }
+                }
+
+                val sortedEpisodes = episodes
+                    .distinctBy { "${it.season}_${it.number}_${it.id}" }
+                    .sortedWith(compareBy({ it.season }, { it.number }))
+
+                ResolvedMetadata(
+                    title = title,
+                    description = desc,
+                    posterUrl = poster,
+                    backdropUrl = backdrop,
+                    year = year,
+                    rating = rating,
+                    matchedMetaId = metaObj.optString("id").ifBlank { rawId },
+                    matchedMetaType = metaType,
+                    matchedMetaBaseUrl = base,
+                    episodes = sortedEpisodes
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "AIOMetadata fetch failed for $metaEndpoint: ${e.message}", e)
+            null
+        }
+    }
+
+    private fun searchBestCatalogMatch(
+        addonBaseUrl: String,
+        targetType: String,
+        queryTitle: String,
+        yearHint: String? = null,
+        minScore: Int = 380
+    ): Pair<String, String>? {
+        val searchCatalogs = getSearchCatalogsForAddon(addonBaseUrl, targetType)
+        val encodedQuery = URLEncoder.encode(queryTitle, "UTF-8")
+        var bestScore = 0
+        var bestPair: Pair<String, String>? = null
+
+        for ((catType, catId) in searchCatalogs.take(6)) {
+            val encodedType = URLEncoder.encode(catType, "UTF-8")
+            val encodedCatId = URLEncoder.encode(catId, "UTF-8")
+            val searchUrl = "$addonBaseUrl/catalog/$encodedType/$encodedCatId/search=$encodedQuery.json"
             try {
                 val req = Request.Builder()
-                    .url(metaEndpoint)
+                    .url(searchUrl)
                     .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
                     .build()
                 client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) {
-                        Log.w(TAG, "Meta HTTP ${res.code} from $metaEndpoint")
-                        return@use
-                    }
+                    if (!res.isSuccessful) return@use
                     val body = res.body?.string().orEmpty()
                     if (!body.trimStart().startsWith("{")) return@use
-                    val metaObj = JSONObject(body).optJSONObject("meta") ?: return@use
-                    val desc = metaObj.optString("description")
-                        .ifBlank { metaObj.optString("overview") }
-                        .trim()
-                        .takeIf { it.isNotBlank() }
-                    if (fallbackDescription == null && desc != null) fallbackDescription = desc
-
-                    val videosArr = metaObj.optJSONArray("videos") ?: return@use
-                    val episodes = mutableListOf<EpisodeItem>()
-                    for (i in 0 until videosArr.length()) {
-                        val v = videosArr.optJSONObject(i) ?: continue
-                        val epId = v.optString("id").ifBlank { "$stremioId:${v.optInt("season", 1)}:${v.optInt("episode", i + 1)}" }
-                        val seasonNum = v.optInt("season", 1).coerceAtLeast(1)
-                        val epNum = v.optInt("episode", v.optInt("number", i + 1)).coerceAtLeast(1)
-                        val epTitle = v.optString("title")
-                            .ifBlank { v.optString("name") }
-                            .ifBlank { "Episode $epNum" }
-                        val epOverview = v.optString("overview")
-                            .ifBlank { v.optString("description") }
-                            .trim()
-                        val released = v.optString("released")
-                            .substringBefore("T")
-                            .ifBlank { v.optString("firstAired").substringBefore("T") }
-                        val thumb = v.optString("thumbnail")
-                            .ifBlank { v.optString("poster") }
-                            .takeIf { it.startsWith("http") }
-
-                        val inlineSources = mutableListOf<StreamSource>()
-                        val inlineUrl = v.optString("streamUrl").ifBlank { v.optString("url") }
-                        if (inlineUrl.startsWith("http", true) || inlineUrl.startsWith("magnet:", true)) {
-                            val (drmType, drmKey) = parseStreamDrm(v)
-                            inlineSources.add(
-                                StreamSource(
-                                    id = "${epId}_inline",
-                                    label = epTitle,
-                                    url = inlineUrl,
-                                    quality = StreamFormat.detect(inlineUrl).badge,
-                                    format = StreamFormat.detect(inlineUrl),
-                                    provider = "Bridge",
-                                    headers = parseStreamHeaders(v),
-                                    drmLicenseType = drmType,
-                                    drmLicenseKey = drmKey
-                                )
-                            )
+                    val metas = JSONObject(body).optJSONArray("metas") ?: return@use
+                    for (i in 0 until minOf(metas.length(), 20)) {
+                        val m = metas.optJSONObject(i) ?: continue
+                        val id = m.optString("id").trim().ifBlank { continue }
+                        val candTitle = m.optString("name").ifBlank { m.optString("title") }.trim()
+                        val candType = m.optString("type").trim().ifBlank { catType }
+                        val candYear = m.optString("releaseInfo").ifBlank { m.optString("year") }
+                        val score = scoreTitleMatch(queryTitle, candTitle, yearHint, candYear)
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestPair = candType to id
                         }
-                        val epStreamsArr = v.optJSONArray("streams")
-                        if (epStreamsArr != null) {
-                            for (j in 0 until epStreamsArr.length()) {
-                                val sObj = epStreamsArr.optJSONObject(j) ?: continue
-                                parseStreamJsonObject(sObj, "${epId}_s_$j", "Bridge")?.let {
-                                    inlineSources.add(it)
-                                }
-                            }
-                        }
-
-                        episodes.add(
-                            EpisodeItem(
-                                id = epId,
-                                season = seasonNum,
-                                number = epNum,
-                                title = epTitle,
-                                durationLabel = released.ifBlank { "S${seasonNum} · E${epNum}" },
-                                synopsis = epOverview,
-                                sources = inlineSources,
-                                thumbnailUrl = thumb
-                            )
-                        )
-                    }
-                    if (episodes.isNotEmpty()) {
-                        val sorted = episodes.sortedWith(compareBy({ it.season }, { it.number }))
-                        Log.d(TAG, "Loaded ${sorted.size} episodes for $stremioId from $base")
-                        return@withContext (desc ?: fallbackDescription) to sorted
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Series meta fetch failed for $metaEndpoint: ${e.message}", e)
+                Log.w(TAG, "Search catalog failed ($searchUrl): ${e.message}")
             }
+            if (bestScore >= 980) break
         }
-        fallbackDescription to emptyList()
+
+        return if (bestScore >= minScore) bestPair else null
     }
 
+    suspend fun fetchSeriesMeta(
+        addons: List<ExtensionEntity>,
+        @Suppress("UNUSED_PARAMETER") preferredBaseUrl: String?,
+        stremioType: String,
+        stremioId: String,
+        titleHint: String = "",
+        yearHint: String? = null
+    ): Pair<String?, List<EpisodeItem>> {
+        val resolved = fetchMetadataFromAio(
+            addons = addons,
+            stremioType = stremioType,
+            stremioId = stremioId,
+            titleHint = titleHint,
+            yearHint = yearHint,
+            isSeries = true
+        )
+        return resolved.description to resolved.episodes
+    }
+
+    private fun parseEpisodesFromJsonArray(
+        arr: JSONArray,
+        stremioId: String,
+        defaultSeason: Int,
+        out: MutableList<EpisodeItem>
+    ) {
+        for (i in 0 until arr.length()) {
+            val v = arr.optJSONObject(i) ?: continue
+            val seasonNum = v.optInt("season", defaultSeason).coerceAtLeast(1)
+            val epNum = v.optInt("episode", v.optInt("number", i + 1)).coerceAtLeast(1)
+            val epId = v.optString("id").ifBlank { "$stremioId:$seasonNum:$epNum" }
+            val epTitle = v.optString("title")
+                .ifBlank { v.optString("name") }
+                .ifBlank { "Episode $epNum" }
+            val epOverview = v.optString("overview")
+                .ifBlank { v.optString("description") }
+                .trim()
+            val released = v.optString("released")
+                .substringBefore("T")
+                .ifBlank { v.optString("firstAired").substringBefore("T") }
+            val thumb = v.optString("thumbnail")
+                .ifBlank { v.optString("poster") }
+                .ifBlank { v.optString("still") }
+                .takeIf { it.startsWith("http") }
+
+            val inlineSources = mutableListOf<StreamSource>()
+            val inlineUrl = v.optString("streamUrl").ifBlank { v.optString("url") }
+            if ((inlineUrl.startsWith("http", true) || inlineUrl.startsWith("magnet:", true)) &&
+                !isPromoOrInvalidStream(epTitle, epOverview, inlineUrl)
+            ) {
+                val (drmType, drmKey) = parseStreamDrm(v)
+                inlineSources.add(
+                    StreamSource(
+                        id = "${epId}_inline",
+                        label = epTitle,
+                        url = inlineUrl,
+                        quality = StreamFormat.detect(inlineUrl).badge,
+                        format = StreamFormat.detect(inlineUrl),
+                        provider = "Bridge",
+                        headers = parseStreamHeaders(v),
+                        drmLicenseType = drmType,
+                        drmLicenseKey = drmKey
+                    )
+                )
+            }
+            val epStreamsArr = v.optJSONArray("streams")
+            if (epStreamsArr != null) {
+                for (j in 0 until epStreamsArr.length()) {
+                    val sObj = epStreamsArr.optJSONObject(j) ?: continue
+                    parseStreamJsonObject(sObj, "${epId}_s_$j", "Bridge")?.let {
+                        inlineSources.add(it)
+                    }
+                }
+            }
+
+            out.add(
+                EpisodeItem(
+                    id = epId,
+                    season = seasonNum,
+                    number = epNum,
+                    title = epTitle,
+                    durationLabel = released.ifBlank { "S${seasonNum} · E${epNum}" },
+                    synopsis = epOverview,
+                    sources = inlineSources,
+                    thumbnailUrl = thumb
+                )
+            )
+        }
+    }
+
+    /**
+     * Resolve playable stream URLs by querying CNCVerse Bridge FIRST (strictly for streams!),
+     * including fallback title search against CNCVerse Bridge when AIOMetadata uses a different ID
+     * (e.g., IMDb `tt...` vs CNCVerse internal ID). Falls back to other enabled addons if CNCVerse
+     * returns no playable URLs.
+     */
     suspend fun resolveStremioStreams(
         addons: List<ExtensionEntity>,
         stremioType: String,
         stremioId: String,
-        preferredBaseUrl: String? = null
+        preferredBaseUrl: String? = null,
+        titleHint: String? = null,
+        season: Int? = null,
+        episode: Int? = null,
+        yearHint: String? = null,
+        fallbackIds: List<String> = emptyList()
     ): List<StreamSource> = withContext(Dispatchers.IO) {
         val results = mutableListOf<StreamSource>()
-        val encodedType = URLEncoder.encode(stremioType, "UTF-8")
-        val encodedId = URLEncoder.encode(stremioId, "UTF-8")
 
-        val endpoints = buildList {
-            preferredBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http", true) }?.let {
-                add(it to "Bridge")
-            }
-            addons.filter {
-                it.isEnabled &&
-                    (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
-                    it.endpointUrl.contains("manifest.json", true)
-            }.forEach { addon ->
-                val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
-                if (none { it.first == base }) add(base to addon.name)
-            }
+        val streamAddons = addons.filter {
+            it.isEnabled &&
+                (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
+                it.endpointUrl.contains("manifest.json", true)
         }
 
-        endpoints.forEach { (base, providerName) ->
-            val streamEndpoint = "$base/stream/$encodedType/$encodedId.json"
-            try {
-                val req = Request.Builder()
-                    .url(streamEndpoint)
-                    .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
-                    .build()
-                client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) {
-                        Log.w(TAG, "Stream resolve HTTP ${res.code} from $providerName: $streamEndpoint")
-                        return@use
-                    }
-                    val body = res.body?.string().orEmpty()
-                    if (!body.trimStart().startsWith("{")) return@use
-                    val streamsArr = JSONObject(body).optJSONArray("streams") ?: return@use
-                    for (i in 0 until minOf(streamsArr.length(), 25)) {
-                        val s = streamsArr.optJSONObject(i) ?: continue
-                        parseStreamJsonObject(s, "${providerName.hashCode()}_s_$i", providerName)?.let {
-                            results.add(it)
-                        }
+        val cncBases = streamAddons
+            .filter { isCncVerseBridge("${it.id} ${it.name} ${it.endpointUrl}") }
+            .map { it.endpointUrl.substringBefore("/manifest.json").trimEnd('/') to it.name }
+            .distinctBy { it.first }
+
+        val otherBases = buildList<Pair<String, String>> {
+            streamAddons
+                .filterNot { isCncVerseBridge("${it.id} ${it.name} ${it.endpointUrl}") }
+                .forEach { addon ->
+                    val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
+                    if (base.startsWith("http", true) && none { it.first == base }) {
+                        add(base to addon.name)
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Stream resolve error from $providerName: ${e.message}", e)
+            preferredBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http", true) }?.let { base ->
+                if (cncBases.none { it.first == base } && none { it.first == base }) {
+                    add(base to "Addon")
+                }
             }
         }
+
+        val candidateIds = buildList {
+            if (stremioId.isNotBlank()) add(stremioId.trim())
+            fallbackIds.map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                if (it !in this) add(it)
+            }
+        }
+
+        // 1) Query CNCVerse Bridge strictly for playable stream URLs FIRST
+        for ((base, providerName) in cncBases) {
+            for (cid in candidateIds) {
+                val streams = fetchStreamsFromEndpoint(base, providerName, stremioType, cid)
+                if (streams.isNotEmpty()) {
+                    results.addAll(streams)
+                }
+            }
+
+            // If CNCVerse didn't match the AIOMetadata ID directly, match by title in CNCVerse's catalogs
+            if (results.isEmpty() && !titleHint.isNullOrBlank()) {
+                val cleanTitle = cleanSearchQuery(titleHint)
+                val cncMatch = searchBestCatalogMatch(
+                    addonBaseUrl = base,
+                    targetType = stremioType,
+                    queryTitle = cleanTitle,
+                    yearHint = yearHint,
+                    minScore = 420
+                )
+                if (cncMatch != null) {
+                    val (matchedType, matchedCncId) = cncMatch
+                    if (season != null && episode != null) {
+                        val directEpId = "$matchedCncId:$season:$episode"
+                        results.addAll(fetchStreamsFromEndpoint(base, providerName, matchedType, directEpId))
+                        if (results.isEmpty()) {
+                            // Try CNCVerse /meta strictly to look up the internal episode ID for streaming
+                            val cncMeta = fetchMetaObject(
+                                base = base,
+                                encodedType = URLEncoder.encode(matchedType, "UTF-8"),
+                                encodedId = URLEncoder.encode(matchedCncId, "UTF-8"),
+                                rawId = matchedCncId
+                            )
+                            val matchingEp = cncMeta?.episodes?.firstOrNull {
+                                it.season == season && it.number == episode
+                            }
+                            if (matchingEp != null) {
+                                if (matchingEp.sources.isNotEmpty()) {
+                                    results.addAll(matchingEp.sources.map { it.copy(provider = providerName) })
+                                } else {
+                                    results.addAll(fetchStreamsFromEndpoint(base, providerName, matchedType, matchingEp.id))
+                                }
+                            }
+                        }
+                    } else {
+                        results.addAll(fetchStreamsFromEndpoint(base, providerName, matchedType, matchedCncId))
+                    }
+                    Log.d(TAG, "CNCVerse title-matched stream search '$cleanTitle' -> $matchedCncId: ${results.size} stream(s)")
+                }
+            }
+        }
+
+        // 2) Secondary fallback: query other enabled stream addons if CNCVerse returned nothing
+        if (results.isEmpty()) {
+            for ((base, providerName) in otherBases) {
+                for (cid in candidateIds) {
+                    val streams = fetchStreamsFromEndpoint(base, providerName, stremioType, cid)
+                    if (streams.isNotEmpty()) {
+                        results.addAll(streams)
+                    }
+                }
+            }
+        }
+
         results.distinctBy { it.url }
+    }
+
+    private fun fetchStreamsFromEndpoint(
+        base: String,
+        providerName: String,
+        stremioType: String,
+        stremioId: String
+    ): List<StreamSource> {
+        val out = mutableListOf<StreamSource>()
+        val encodedType = URLEncoder.encode(stremioType, "UTF-8")
+        val encodedId = URLEncoder.encode(stremioId, "UTF-8")
+        val streamEndpoint = "$base/stream/$encodedType/$encodedId.json"
+        try {
+            val req = Request.Builder()
+                .url(streamEndpoint)
+                .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    Log.w(TAG, "Stream resolve HTTP ${res.code} from $providerName: $streamEndpoint")
+                    return@use
+                }
+                val body = res.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use
+                val streamsArr = JSONObject(body).optJSONArray("streams") ?: return@use
+                for (i in 0 until minOf(streamsArr.length(), 25)) {
+                    val s = streamsArr.optJSONObject(i) ?: continue
+                    parseStreamJsonObject(s, "${providerName.hashCode()}_${stremioId.hashCode()}_s_$i", providerName)?.let {
+                        out.add(it)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Stream resolve error from $providerName ($streamEndpoint): ${e.message}", e)
+        }
+        return out
     }
 
     private fun parseStreamJsonObject(
@@ -980,8 +1500,15 @@ class ExtensionManifestFetcher {
             .takeIf { it.startsWith("http", true) || it.startsWith("rtsp", true) || it.startsWith("rtmp", true) }
         val infoHash = s.optString("infoHash").takeIf { it.isNotBlank() }
         val finalUrl = directUrl ?: infoHash?.let { "magnet:?xt=urn:btih:$it" } ?: return null
-        val title = s.optString("title").ifBlank { s.optString("name").ifBlank { "Stream" } }
-        val quality = s.optString("name").ifBlank { StreamFormat.detect(finalUrl).badge }
+        val rawTitle = s.optString("title")
+        val rawName = s.optString("name")
+        val rawDesc = s.optString("description")
+        val title = rawTitle.ifBlank { rawName.ifBlank { "Stream" } }
+        if (isPromoOrInvalidStream("$rawName $rawTitle", rawDesc, finalUrl)) {
+            Log.d(TAG, "Filtered promo/non-video stream source from $providerName: $title")
+            return null
+        }
+        val quality = rawName.ifBlank { StreamFormat.detect(finalUrl).badge }
         val headers = parseStreamHeaders(s)
         val (drmType, drmKey) = parseStreamDrm(s)
         val qualityBadge = if (ClearKeyUtils.isClearKeyDrm(drmType, drmKey)) "DRM · ${quality.take(12)}" else quality.take(18)

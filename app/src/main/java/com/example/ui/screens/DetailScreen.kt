@@ -69,10 +69,12 @@ import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
+import com.example.data.network.ResolvedMetadata
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StarlightCyan
@@ -86,6 +88,7 @@ fun DetailScreen(
     resumePositionMs: Long,
     resolvedAddonStreams: List<StreamSource>,
     isResolvingStreams: Boolean,
+    resolvedItemMeta: ResolvedMetadata? = null,
     resolvedSeriesDescription: String? = null,
     resolvedSeriesEpisodes: List<EpisodeItem> = emptyList(),
     isLoadingEpisodes: Boolean = false,
@@ -99,7 +102,12 @@ fun DetailScreen(
     onDownloadSource: (title: String, subtitle: String, source: StreamSource) -> Unit
 ) {
     LaunchedEffect(item.id) {
-        if (!item.stremioId.isNullOrBlank()) {
+        if (!item.stremioId.isNullOrBlank() ||
+            item.type == MediaType.SERIES ||
+            item.type == MediaType.MOVIE ||
+            item.stremioType.equals("series", true) ||
+            item.stremioType.equals("movie", true)
+        ) {
             onLoadAddonStreams(item)
         }
     }
@@ -107,8 +115,12 @@ fun DetailScreen(
     var selectedEngine by remember { mutableStateOf(VideoPlayerEngine.AUTO) }
     var selectedSeason by remember(item.id) { mutableStateOf(0) } // 0 = All Seasons
 
-    val allEpisodes = remember(item.episodes, resolvedSeriesEpisodes) {
-        if (resolvedSeriesEpisodes.isNotEmpty()) resolvedSeriesEpisodes else item.episodes
+    val allEpisodes = remember(item.episodes, resolvedSeriesEpisodes, resolvedItemMeta) {
+        when {
+            resolvedSeriesEpisodes.isNotEmpty() -> resolvedSeriesEpisodes
+            resolvedItemMeta?.episodes?.isNotEmpty() == true -> resolvedItemMeta.episodes
+            else -> item.episodes
+        }
     }
     val seasons = remember(allEpisodes) {
         allEpisodes.map { it.season }.distinct().sorted()
@@ -116,17 +128,31 @@ fun DetailScreen(
     val visibleEpisodes = remember(allEpisodes, selectedSeason) {
         if (selectedSeason == 0) allEpisodes else allEpisodes.filter { it.season == selectedSeason }
     }
-    val isSeries = item.type == MediaType.SERIES || item.stremioType.equals("series", true) || allEpisodes.isNotEmpty()
-    val displayDescription = item.description.ifBlank { resolvedSeriesDescription.orEmpty() }
+    val isSeries = item.type == MediaType.SERIES ||
+        item.stremioType.equals("series", true) ||
+        allEpisodes.isNotEmpty() ||
+        Regex("""\b(season\s*\d+|s\d{1,2})\b""", RegexOption.IGNORE_CASE).containsMatchIn(item.title)
+
+    val displayTitle = resolvedItemMeta?.title?.takeIf { it.isNotBlank() } ?: item.title
+    val displayPoster = resolvedItemMeta?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
+    val displayBackdrop = resolvedItemMeta?.backdropUrl?.takeIf { it.isNotBlank() }
+        ?: item.backdropUrl
+        ?: displayPoster
+    val displayYear = resolvedItemMeta?.year?.takeIf { it.isNotBlank() } ?: item.year
+    val displayRating = resolvedItemMeta?.rating?.takeIf { it.isNotBlank() } ?: item.rating
+    val displayDescription = resolvedItemMeta?.description?.takeIf { it.isNotBlank() }
+        ?: resolvedSeriesDescription?.takeIf { it.isNotBlank() }
+        ?: item.description
 
     val allSources = (item.sources + resolvedAddonStreams).distinctBy { it.url }
     val primarySource = allSources.firstOrNull()
     val downloadableSource = allSources.firstOrNull { it.isDownloadable }
 
+    val bgColor = MaterialTheme.colorScheme.background
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(bgColor),
         contentPadding = PaddingValues(bottom = 48.dp)
     ) {
         item(key = "detail_hero") {
@@ -137,8 +163,8 @@ fun DetailScreen(
             ) {
                 NetStarArtwork(
                     drawableRes = item.backdropRes ?: item.posterRes,
-                    imageUrl = item.backdropUrl ?: item.posterUrl,
-                    contentDescription = item.title,
+                    imageUrl = displayBackdrop,
+                    contentDescription = displayTitle,
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
@@ -148,7 +174,7 @@ fun DetailScreen(
                             Brush.verticalGradient(
                                 0.0f to ObsidianBlack.copy(alpha = 0.6f),
                                 0.55f to Color.Transparent,
-                                1.0f to ObsidianBlack
+                                1.0f to bgColor
                             )
                         )
                 )
@@ -162,7 +188,9 @@ fun DetailScreen(
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("detail_back_button")
+                        modifier = Modifier
+                            .tvIconFocusRing()
+                            .testTag("detail_back_button")
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -180,7 +208,9 @@ fun DetailScreen(
                     }
                     IconButton(
                         onClick = onToggleWatchlist,
-                        modifier = Modifier.testTag("detail_watchlist_button")
+                        modifier = Modifier
+                            .tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                            .testTag("detail_watchlist_button")
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -211,7 +241,7 @@ fun DetailScreen(
                     if (isSeries && allEpisodes.isNotEmpty()) {
                         FormatBadge(text = "${allEpisodes.size} Episodes", contentColor = StarlightCyan)
                     }
-                    if (item.rating.isNotBlank() && item.rating != "EXT") {
+                    if (displayRating.isNotBlank() && displayRating != "EXT") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 Icons.Filled.Star,
@@ -220,18 +250,18 @@ fun DetailScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(Modifier.width(3.dp))
-                            Text(item.rating, style = MaterialTheme.typography.labelMedium, color = AmberGold)
+                            Text(displayRating, style = MaterialTheme.typography.labelMedium, color = AmberGold)
                         }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = item.title,
+                    text = displayTitle,
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "${item.year} · ${item.durationLabel}",
+                    text = "$displayYear · ${item.durationLabel}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
@@ -271,20 +301,22 @@ fun DetailScreen(
                 ) {
                     Button(
                         onClick = {
-                            if (primarySource != null) {
+                            if (isSeries && allEpisodes.isNotEmpty()) {
+                                onPlayEpisode(item, allEpisodes.first(), selectedEngine)
+                            } else if (primarySource != null) {
                                 if (primarySource.url.startsWith("magnet:", true)) {
-                                    onPlayMagnetOrUrl(primarySource.url, item.title)
+                                    onPlayMagnetOrUrl(primarySource.url, displayTitle)
                                 } else {
                                     onPlayRequest(
                                         PlayerLaunchRequest(
                                             mediaId = item.id,
-                                            title = item.title,
+                                            title = displayTitle,
                                             subtitle = primarySource.label,
                                             streamUrl = primarySource.url,
                                             format = primarySource.format,
                                             startPositionMs = resumePositionMs,
                                             artworkRes = item.backdropRes ?: item.posterRes,
-                                            artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                            artworkUrl = displayBackdrop,
                                             mediaType = item.type,
                                             alternateSources = allSources,
                                             preferredEngine = selectedEngine,
@@ -301,7 +333,7 @@ fun DetailScreen(
                         enabled = primarySource != null || allEpisodes.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = ObsidianBlack
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -314,7 +346,7 @@ fun DetailScreen(
                         Text(
                             when {
                                 resumePositionMs > 5_000L -> "Resume"
-                                primarySource == null && allEpisodes.isNotEmpty() -> "Play S${allEpisodes.first().season}E${allEpisodes.first().number}"
+                                isSeries && allEpisodes.isNotEmpty() -> "Play S${allEpisodes.first().season}E${allEpisodes.first().number}"
                                 else -> "Play Now"
                             }
                         )
@@ -323,7 +355,7 @@ fun DetailScreen(
                         onClick = {
                             val target = downloadableSource ?: primarySource
                             if (target != null) {
-                                onDownloadSource(item.title, target.quality, target)
+                                onDownloadSource(displayTitle, target.quality, target)
                             }
                         },
                         enabled = downloadableSource != null,
@@ -381,9 +413,9 @@ fun DetailScreen(
                 SectionHeader(
                     title = if (allEpisodes.isNotEmpty()) "Episodes (${allEpisodes.size} Total)" else "Episodes",
                     subtitle = when {
-                        isLoadingEpisodes -> "Fetching episode list from bridge / AIOMetadata..."
-                        allEpisodes.isNotEmpty() -> "Tap any episode to stream immediately"
-                        else -> "No episode list returned by metadata addon"
+                        isLoadingEpisodes -> "Fetching seasons & episodes from AIOMetadata..."
+                        allEpisodes.isNotEmpty() -> "Metadata via AIOMetadata · Tap any episode to stream via CNCVerse"
+                        else -> "No episode list returned by AIOMetadata"
                     },
                     modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)
                 )
@@ -470,7 +502,11 @@ fun DetailScreen(
                         .padding(horizontal = 16.dp)
                 ) {
                     Text(
-                        text = "No streams returned yet. Enable a Stremio stream provider addon in Addons, or paste a direct stream/magnet link using Quick Play.",
+                        text = if (isSeries) {
+                            "Metadata loaded from AIOMetadata. Tap any episode above to fetch playable streams from CNCVerse Bridge."
+                        } else {
+                            "No playable streams returned by CNCVerse Bridge yet. Ensure CNCVerse Bridge is enabled in Addons, or paste a direct stream/magnet link using Quick Play."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp)
@@ -483,17 +519,17 @@ fun DetailScreen(
                     source = source,
                     onPlay = {
                         if (source.url.startsWith("magnet:", true)) {
-                            onPlayMagnetOrUrl(source.url, item.title)
+                            onPlayMagnetOrUrl(source.url, displayTitle)
                         } else {
                             onPlayRequest(
                                 PlayerLaunchRequest(
                                     mediaId = item.id,
-                                    title = item.title,
+                                    title = displayTitle,
                                     subtitle = "${source.label} · ${source.quality}",
                                     streamUrl = source.url,
                                     format = source.format,
                                     artworkRes = item.backdropRes ?: item.posterRes,
-                                    artworkUrl = item.backdropUrl ?: item.posterUrl,
+                                    artworkUrl = displayBackdrop,
                                     mediaType = item.type,
                                     alternateSources = allSources,
                                     preferredEngine = selectedEngine,
@@ -505,7 +541,7 @@ fun DetailScreen(
                         }
                     },
                     onDownload = {
-                        onDownloadSource(item.title, source.quality, source)
+                        onDownloadSource(displayTitle, source.quality, source)
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                 )
@@ -671,11 +707,11 @@ private fun SourceRowCard(
                     )
                 }
             }
-            IconButton(onClick = onPlay) {
+            IconButton(onClick = onPlay, modifier = Modifier.tvIconFocusRing()) {
                 Icon(
                     Icons.Filled.PlayArrow,
                     contentDescription = "Play ${source.label}",
-                    tint = Color.White
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         }

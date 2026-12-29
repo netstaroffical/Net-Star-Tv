@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -91,6 +92,8 @@ fun WebBridgeScreen(
     val detectedStreams = remember { mutableStateListOf<DetectedStream>() }
     val seenUrls = remember { mutableSetOf<String>() }
 
+    var canGoBack by remember { mutableStateOf(false) }
+
     val webView = remember {
         WebView(context).apply {
             this.settings.javaScriptEnabled = true
@@ -100,6 +103,8 @@ fun WebBridgeScreen(
             this.settings.setSupportMultipleWindows(true)
             this.settings.mediaPlaybackRequiresUserGesture = true
             this.settings.userAgentString = this.settings.userAgentString + " NetStarBridge/1.0"
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
     }
 
@@ -177,6 +182,12 @@ fun WebBridgeScreen(
                 view?.title?.takeIf { it.isNotBlank() }?.let {
                     currentPageTitle = it
                 }
+                canGoBack = view?.canGoBack() == true
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                canGoBack = view?.canGoBack() == true
             }
         }
 
@@ -214,14 +225,19 @@ fun WebBridgeScreen(
         }
     }
 
-    BackHandler {
-        if (webView.canGoBack()) webView.goBack() else onBack()
+    BackHandler(enabled = true) {
+        if (webView.canGoBack()) {
+            webView.goBack()
+            canGoBack = webView.canGoBack()
+        } else {
+            onBack()
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
         // Top Browser Bridge Bar
@@ -236,14 +252,27 @@ fun WebBridgeScreen(
                         .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close web bridge")
+                    IconButton(
+                        onClick = {
+                            if (webView.canGoBack()) {
+                                webView.goBack()
+                                canGoBack = webView.canGoBack()
+                            } else {
+                                onBack()
+                            }
+                        },
+                        modifier = Modifier.testTag("web_bridge_back_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (canGoBack) "Previous page" else "Close web bridge"
+                        )
                     }
                     OutlinedTextField(
                         value = addressText,
                         onValueChange = { addressText = it },
                         singleLine = true,
-                        placeholder = { Text("Enter website URL...") },
+                        placeholder = { Text("Search DuckDuckGo or enter URL...") },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = {
                             val target = normalizeUrl(addressText)
@@ -277,6 +306,12 @@ fun WebBridgeScreen(
                                 }
                             }
                         }
+                    }
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("web_bridge_close_button")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Exit web bridge")
                     }
                 }
                 Row(

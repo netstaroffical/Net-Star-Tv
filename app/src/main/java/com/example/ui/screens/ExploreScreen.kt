@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
@@ -62,6 +61,7 @@ import com.example.data.model.ExtensionType
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
@@ -73,15 +73,13 @@ import com.example.ui.theme.StellarViolet
 fun ExploreScreen(
     extensions: List<ExtensionEntity>,
     isSyncing: Boolean,
-    torrentBridgeUrl: String,
     adBlockEnabled: Boolean,
     onAddOrSyncExtension: (url: String, type: ExtensionType, customName: String?, catalogName: String?) -> Unit,
     onSyncAll: () -> Unit,
     onToggleExtension: (id: String, enabled: Boolean) -> Unit,
     onDeleteExtension: (id: String) -> Unit,
     onOpenWebBridge: () -> Unit,
-    onOpenQuickPlay: () -> Unit,
-    onTestBridge: (String) -> Unit
+    onOpenQuickPlay: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
 
@@ -98,7 +96,7 @@ fun ExploreScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "explore_header") {
@@ -117,24 +115,24 @@ fun ExploreScreen(
                         Text(
                             text = "Addons & Bridges",
                             style = MaterialTheme.typography.displaySmall,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Stremio addons, M3U playlists & Torrent HTTP bridge",
+                            text = "Stremio addons, M3U playlists & Web Bridge",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onSyncAll) {
+                        IconButton(onClick = onSyncAll, modifier = Modifier.tvIconFocusRing()) {
                             if (isSyncing) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
-                                    color = StarlightCyan,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             } else {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Sync all enabled addons", tint = Color.White)
+                                Icon(Icons.Filled.Refresh, contentDescription = "Sync all enabled addons", tint = MaterialTheme.colorScheme.onBackground)
                             }
                         }
                         Button(
@@ -162,7 +160,7 @@ fun ExploreScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, StarlightCyan.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
@@ -176,9 +174,9 @@ fun ExploreScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(StarlightCyan.copy(alpha = 0.16f))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                         ) {
-                            Icon(Icons.Filled.Language, contentDescription = null, tint = StarlightCyan)
+                            Icon(Icons.Filled.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         }
                         Spacer(Modifier.height(10.dp))
                         Text("Web Bridge", style = MaterialTheme.typography.titleMedium)
@@ -236,7 +234,7 @@ fun ExploreScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = torrentBridgeUrl.removePrefix("http://").removePrefix("https://"),
+                            text = "Direct Link / Magnet",
                             style = MaterialTheme.typography.labelSmall,
                             color = StellarViolet,
                             maxLines = 1,
@@ -264,45 +262,10 @@ fun ExploreScreen(
                 ) {
                     Icon(Icons.Filled.Info, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Note: External .cs3 plugin bytecode (DexClassLoader) is not executed at runtime per Android & Google Play security policy. Use Stremio JSON addons, M3U playlists, TorrServer bridge, or Web Bridge.",
+                        text = "Note: External .cs3 plugin bytecode (DexClassLoader) is not executed at runtime per Android & Google Play security policy. Use Stremio JSON addons, M3U playlists, or Web Bridge.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
-        }
-
-        // Torrent Bridge Health Bar
-        item(key = "bridge_ping") {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Hub, contentDescription = null, tint = StellarViolet)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("TorrServer HTTP Bridge", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = torrentBridgeUrl,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(onClick = { onTestBridge(torrentBridgeUrl) }) {
-                        Text("Ping")
-                    }
                 }
             }
         }
@@ -438,7 +401,10 @@ private fun ExtensionRowCard(
                 )
                 Row {
                     if (onSync != null) {
-                        IconButton(onClick = onSync) {
+                        IconButton(
+                            onClick = onSync,
+                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                        ) {
                             Icon(
                                 Icons.Filled.Refresh,
                                 contentDescription = "Sync ${extension.name}",
@@ -448,7 +414,10 @@ private fun ExtensionRowCard(
                         }
                     }
                     if (onDelete != null) {
-                        IconButton(onClick = onDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = MaterialTheme.colorScheme.error)
+                        ) {
                             Icon(
                                 Icons.Filled.DeleteOutline,
                                 contentDescription = "Remove ${extension.name}",
@@ -488,13 +457,15 @@ private fun AddExtensionDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ExtensionType.entries.forEach { type ->
-                        FilterChip(
-                            selected = selectedType == type,
-                            onClick = { selectedType = type },
-                            label = { Text(type.label, maxLines = 1) }
-                        )
-                    }
+                    ExtensionType.entries
+                        .filter { it != ExtensionType.TORRENT_BRIDGE }
+                        .forEach { type ->
+                            FilterChip(
+                                selected = selectedType == type,
+                                onClick = { selectedType = type },
+                                label = { Text(type.label, maxLines = 1) }
+                            )
+                        }
                 }
                 OutlinedTextField(
                     value = url,

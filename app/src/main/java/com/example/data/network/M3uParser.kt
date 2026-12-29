@@ -27,6 +27,38 @@ object M3uParser {
      * 3. Source addon/playlist name (e.g., "CNCVerse Bridge").
      * 4. Only falls back to "Others" if ALL of the above are missing/blank/"null".
      */
+    private val reservedM3uCatalogs = setOf("tamil", "malayalam", "kids")
+
+    /**
+     * Resolves the Live TV grouping bucket strictly for Bridge Live TV (e.g., CNCVerse / Jio Tv +).
+     * Never mixes bridge channels into M3U "Tamil", "Malayalam", or "Kids" catalogs.
+     */
+    fun resolveBridgeCatalog(
+        rawGroup: String?,
+        sourceCatalogName: String?,
+        addonOrPlaylistName: String?
+    ): String {
+        val cleanCatalog = cleanLabelOrNull(sourceCatalogName)
+            ?.takeUnless { it.equals("Others", ignoreCase = true) }
+        val cleanAddon = cleanLabelOrNull(addonOrPlaylistName)
+            ?.substringBefore("·")?.trim()?.takeIf { it.isNotBlank() }
+        val cleanGroup = cleanLabelOrNull(rawGroup)
+            ?.takeUnless { it.equals("Others", ignoreCase = true) }
+
+        val candidate = when {
+            cleanCatalog != null && cleanCatalog.lowercase() !in reservedM3uCatalogs -> cleanCatalog
+            cleanAddon != null && cleanAddon.lowercase() !in reservedM3uCatalogs -> cleanAddon
+            cleanGroup != null && cleanGroup.lowercase() !in reservedM3uCatalogs -> cleanGroup
+            cleanCatalog != null -> "${cleanAddon ?: "Bridge"} · $cleanCatalog"
+            else -> cleanAddon ?: "Bridge Live TV"
+        }
+        return if (candidate.lowercase() in reservedM3uCatalogs) {
+            "Bridge · $candidate"
+        } else {
+            candidate
+        }
+    }
+
     fun resolveChannelCatalog(
         rawGroup: String?,
         sourceCatalogName: String?,

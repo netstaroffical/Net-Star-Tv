@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +56,7 @@ import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.StarlightCyan
@@ -66,16 +69,18 @@ fun FavoritesScreen(
     onToggleChannelFavorite: (LiveChannelEntity) -> Unit,
     onItemClick: (MediaItem) -> Unit,
     onOpenSettings: () -> Unit,
-    onGoToLiveTv: () -> Unit
+    onGoToLiveTv: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val isEmpty = remember(favoriteChannels, favoriteCatalogItems) {
         favoriteChannels.isEmpty() && favoriteCatalogItems.isEmpty()
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "fav_header") {
@@ -91,7 +96,7 @@ fun FavoritesScreen(
                     Text(
                         text = "Favorites",
                         style = MaterialTheme.typography.displaySmall,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
                         text = "${favoriteChannels.size} channels · ${favoriteCatalogItems.size} catalog items",
@@ -101,12 +106,14 @@ fun FavoritesScreen(
                 }
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier.testTag("favorites_settings_button")
+                    modifier = Modifier
+                        .tvIconFocusRing()
+                        .testTag("favorites_settings_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,
                         contentDescription = "Settings",
-                        tint = Color.White
+                        tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
             }
@@ -163,92 +170,104 @@ fun FavoritesScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 5.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .tvFocusable(shape = RoundedCornerShape(16.dp))
-                            .clickable {
-                                onPlayChannel(
-                                    PlayerLaunchRequest(
-                                        mediaId = channel.id,
-                                        title = channel.name,
-                                        subtitle = "LIVE · ${channel.catalogName} (${channel.quality})",
-                                        streamUrl = channel.streamUrl,
-                                        format = StreamFormat.detect(channel.streamUrl),
-                                        isLive = true,
-                                        artworkRes = R.drawable.img_live_broadcast_1798489310968,
-                                        artworkUrl = channel.logoUrl,
-                                        mediaType = MediaType.LIVE_TV,
-                                        headers = StreamHeaderUtils.decodeHeaders(channel.headersJson),
-                                        drmLicenseType = channel.drmLicenseType,
-                                        drmLicenseKey = channel.drmLicenseKey
-                                    )
-                                )
-                            }
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Row(
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onPlayChannel(
+                                            PlayerLaunchRequest(
+                                                mediaId = channel.id,
+                                                title = channel.name,
+                                                subtitle = "LIVE · ${channel.catalogName} (${channel.quality})",
+                                                streamUrl = channel.streamUrl,
+                                                format = StreamFormat.detect(channel.streamUrl),
+                                                isLive = true,
+                                                artworkRes = R.drawable.img_live_broadcast_1798489310968,
+                                                artworkUrl = channel.logoUrl,
+                                                mediaType = MediaType.LIVE_TV,
+                                                headers = StreamHeaderUtils.decodeHeaders(channel.headersJson),
+                                                drmLicenseType = channel.drmLicenseType,
+                                                drmLicenseKey = channel.drmLicenseKey
+                                            )
+                                        )
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (!channel.logoUrl.isNullOrBlank()) {
-                                    NetStarArtwork(
-                                        drawableRes = R.drawable.img_live_broadcast_1798489310968,
-                                        imageUrl = channel.logoUrl,
-                                        contentDescription = channel.name,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Filled.LiveTv,
-                                        contentDescription = null,
-                                        tint = StarlightCyan
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = channel.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                 ) {
-                                    LivePulseBadge()
-                                    FormatBadge(text = channel.catalogName)
-                                    FormatBadge(text = channel.quality)
+                                    if (!channel.logoUrl.isNullOrBlank()) {
+                                        NetStarArtwork(
+                                            drawableRes = R.drawable.img_live_broadcast_1798489310968,
+                                            imageUrl = channel.logoUrl,
+                                            contentDescription = channel.name,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Filled.LiveTv,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = channel.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        LivePulseBadge()
+                                        FormatBadge(text = channel.catalogName)
+                                        FormatBadge(text = channel.quality)
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
-                            IconButton(onClick = { onToggleChannelFavorite(channel) }) {
+                            IconButton(
+                                onClick = { onToggleChannelFavorite(channel) },
+                                modifier = Modifier.tvIconFocusRing(focusedBorderColor = LiveCrimson)
+                            ) {
                                 Icon(
                                     Icons.Filled.Favorite,
                                     contentDescription = "Remove ${channel.name} from favorites",
                                     tint = LiveCrimson
-                                )
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .padding(end = 8.dp)
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(StarlightCyan.copy(alpha = 0.16f))
-                            ) {
-                                Icon(
-                                    Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    tint = StarlightCyan,
-                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }

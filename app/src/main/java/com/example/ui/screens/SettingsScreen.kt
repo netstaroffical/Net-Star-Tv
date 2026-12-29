@@ -25,12 +25,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
@@ -64,6 +67,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.AppSettings
 import com.example.data.model.DohProviderOption
+import com.example.data.model.NetStarThemeMode
 import com.example.data.model.NetStarThemePreset
 import com.example.data.model.VideoPlayerEngine
 import com.example.data.network.VpnLauncher
@@ -71,11 +75,9 @@ import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.tvFocusable
-import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
-import com.example.ui.theme.StarlightCyan
-import com.example.ui.theme.StellarViolet
+import com.example.ui.theme.isNetStarDarkTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,13 +92,13 @@ fun SettingsScreen(
     onResetBlockedCount: () -> Unit,
     onAddWhitelist: (String) -> Unit,
     onRemoveWhitelist: (String) -> Unit,
-    onSaveAndTestBridge: (String) -> Unit,
     onDefaultSpeedChange: (Float) -> Unit,
     onAutoPlayNextChange: (Boolean) -> Unit,
     onAutoReloadChange: (Boolean) -> Unit,
     onAutoUpdateReposChange: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
     onThemePresetChange: (String) -> Unit,
+    onThemeModeChange: (String) -> Unit = {},
     onDohEnabledChange: (Boolean) -> Unit,
     onDohProviderChange: (String) -> Unit,
     onHttpsOnlyChange: (Boolean) -> Unit,
@@ -107,14 +109,14 @@ fun SettingsScreen(
     onWifiOnlyChange: (Boolean) -> Unit,
     onClearContinueWatching: () -> Unit
 ) {
-    var bridgeInput by remember(settings.torrentBridgeUrl) { mutableStateOf(settings.torrentBridgeUrl) }
     var dohInput by remember(settings.dohProviderUrl) { mutableStateOf(settings.dohProviderUrl) }
     var whitelistInput by remember { mutableStateOf("") }
+    val isDark = isNetStarDarkTheme(settings.themeMode)
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBlack),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "settings_header") {
@@ -127,21 +129,21 @@ fun SettingsScreen(
                 Text(
                     text = "Settings",
                     style = MaterialTheme.typography.displaySmall,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Themes, VPN, DoH / HTTPS, Ad-Shield, Bridges & About",
+                    text = "Dark Mode, 12 Themes, VPN, DoH / HTTPS, Ad-Shield & About",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Custom Multi-Color Themes Section
+        // Display Mode (System / Dark / AMOLED / Light) + 12 Custom Multi-Color Themes
         item(key = "themes_section") {
             SectionHeader(
-                title = "Appearance & Custom Themes",
-                subtitle = "Switch Net Star dark cinema accent palette anytime",
+                title = "Appearance & Themes",
+                subtitle = "Choose System, Dark, AMOLED true black, or Light mode + 12 accent themes",
                 modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
             )
             Surface(
@@ -154,8 +156,71 @@ fun SettingsScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.DarkMode,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Dark Mode",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val modes = listOf(
+                            Triple(NetStarThemeMode.SYSTEM, Icons.Filled.BrightnessAuto, "Follow device"),
+                            Triple(NetStarThemeMode.DARK, Icons.Filled.DarkMode, "Obsidian"),
+                            Triple(NetStarThemeMode.AMOLED, Icons.Filled.Contrast, "Pure black"),
+                            Triple(NetStarThemeMode.LIGHT, Icons.Filled.LightMode, "Daylight")
+                        )
+                        modes.forEach { (mode, icon, _) ->
+                            val selected = settings.themeMode == mode
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                    .clickable { onThemeModeChange(mode.name) }
+                                    .testTag("theme_mode_${mode.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = mode.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Filled.Palette,
@@ -163,18 +228,24 @@ fun SettingsScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Theme Color Preset", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "Color Themes (${NetStarThemePreset.entries.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(NetStarThemePreset.entries) { preset ->
+                        NetStarThemePreset.entries.forEach { preset ->
                             val selected = settings.themePresetName == preset.name
-                            val primary = Color(preset.primaryHex)
+                            val primary = Color(if (isDark) preset.primaryHex else preset.lightPrimaryHex)
                             val secondary = Color(preset.secondaryHex)
+                            val container = Color(if (isDark) preset.containerHex else preset.lightContainerHex)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (selected) Color(preset.containerHex)
+                                color = if (selected) container
                                 else MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(
                                     width = if (selected) 2.dp else 1.dp,
@@ -202,7 +273,7 @@ fun SettingsScreen(
                                             Icon(
                                                 Icons.Filled.Check,
                                                 contentDescription = "Selected",
-                                                tint = Color.Black,
+                                                tint = if (isDark) Color.Black else Color.White,
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         } else {
@@ -217,7 +288,7 @@ fun SettingsScreen(
                                     Text(
                                         text = preset.displayName,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (selected) primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -358,7 +429,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Enforce HTTPS Links", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                             Text(
-                                "Upgrades external http:// links to https:// (keeps local LAN TorrServer bridges intact)",
+                                "Upgrades external http:// links to https:// automatically",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -440,7 +511,7 @@ fun SettingsScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add domain to whitelist", tint = StarlightCyan)
+                            Icon(Icons.Filled.Add, contentDescription = "Add domain to whitelist", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -467,45 +538,6 @@ fun SettingsScreen(
                         modifier = Modifier.align(Alignment.End)
                     ) {
                         Text("Reset Counter")
-                    }
-                }
-            }
-        }
-
-        // Torrent Bridge Section
-        item(key = "bridge_section") {
-            SectionHeader(
-                title = "Torrent / Magnet Bridge",
-                subtitle = "Connect TorrServer or any HTTP torrent streaming proxy",
-                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
-            )
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Hub, contentDescription = null, tint = StellarViolet)
-                        Spacer(Modifier.width(8.dp))
-                        Text("HTTP Bridge Endpoint", style = MaterialTheme.typography.titleMedium)
-                    }
-                    OutlinedTextField(
-                        value = bridgeInput,
-                        onValueChange = { bridgeInput = it },
-                        label = { Text("Bridge Base URL") },
-                        placeholder = { Text("http://127.0.0.1:8090") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { onSaveAndTestBridge(bridgeInput) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Save & Ping Bridge")
                     }
                 }
             }
@@ -555,7 +587,7 @@ fun SettingsScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.VideoSettings, contentDescription = null, tint = StarlightCyan)
+                        Icon(Icons.Filled.VideoSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
                         Text("Default Playback Speed", style = MaterialTheme.typography.titleMedium)
                     }
@@ -569,7 +601,7 @@ fun SettingsScreen(
                         }
                     }
                     SettingToggleRow("Auto-Reload Live TV & Addons", "Refreshes on launch, resume & reconnect (TV & mobile)", settings.autoReloadEnabled, onAutoReloadChange)
-                    SettingToggleRow("Auto-Update Bridges & Repos", "Health-pings TorrServer bridges & syncs repos/addons automatically", settings.autoUpdateReposEnabled, onAutoUpdateReposChange)
+                    SettingToggleRow("Auto-Update Addons & Repos", "Syncs enabled addons, bridges & playlists automatically", settings.autoUpdateReposEnabled, onAutoUpdateReposChange)
                     OutlinedButton(
                         onClick = onSyncNow,
                         modifier = Modifier
@@ -607,14 +639,14 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Offline storage used", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(formatBytes(storageUsedBytes), style = MaterialTheme.typography.labelLarge, color = StarlightCyan)
+                        Text(formatBytes(storageUsedBytes), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Continue Watching entries", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("$continueWatchingCount", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                        Text("$continueWatchingCount", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                     }
                     Spacer(Modifier.height(4.dp))
                     OutlinedButton(
@@ -663,7 +695,7 @@ fun SettingsScreen(
                             Text(
                                 text = "Net Star TV",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
@@ -682,14 +714,14 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Platforms", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Android Mobile · Google TV · Fire TV", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Text("Android Mobile · Google TV · Fire TV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Default Movie DB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("AIOMetadata + CNCVerse Bridge", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Text("AIOStreams + CNCVerse Bridge", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

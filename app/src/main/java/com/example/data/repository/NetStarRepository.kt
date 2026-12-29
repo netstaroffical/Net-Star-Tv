@@ -19,6 +19,7 @@ import com.example.data.model.StreamSource
 import com.example.data.network.DownloadEngine
 import com.example.data.network.ExtensionManifestFetcher
 import com.example.data.network.M3uParser
+import com.example.data.network.ResolvedMetadata
 import com.example.data.seed.SeedCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,11 +46,14 @@ class NetStarRepository(context: Context) {
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        // Purge legacy hardcoded packs & retired Cinemeta default when upgrading
+        // Purge legacy hardcoded packs, retired Cinemeta default, and removed TorrServer bridge
         dao.deleteExtension("ext_builtin_open_cinema")
         dao.deleteExtension("ext_builtin_iptv_starter")
         dao.deleteExtension("ext_db_cinemeta")
+        dao.deleteExtension("ext_builtin_torrserver")
         dao.deleteAddonCatalogByProvider("Cinemeta Movie Database")
+        // Keep CNCVerse Bridge strictly for stream URLs & Live TV (never rely on it for movie/series metadata)
+        dao.deleteAddonCatalogByProvider("CNCVerse Bridge")
         dao.deleteLegacyBuiltinChannels()
 
         SeedCatalog.seedExtensions().forEach { ext ->
@@ -57,7 +61,7 @@ class NetStarRepository(context: Context) {
                 dao.upsertExtension(ext)
             }
         }
-        // Keep existing installs synced with the configured default AIOMetadata instance
+        // Keep existing installs synced with the configured default AIOStreams metadata instance
         dao.updateExtensionEndpoint(
             id = "ext_db_aiometadata",
             endpointUrl = SeedCatalog.MOVIE_DB_AIOMETADATA_URL
@@ -68,20 +72,18 @@ class NetStarRepository(context: Context) {
         channels: List<LiveChannelEntity>,
         addonName: String
     ): List<LiveChannelEntity> = channels.map { ch ->
-        val cleanCatalog = M3uParser.cleanLabelOrNull(ch.catalogName)
-        if (cleanCatalog == null || cleanCatalog.equals("Others", ignoreCase = true)) {
-            val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "")
-                .trim()
-                .ifBlank { null }
-            val fallback = M3uParser.resolveChannelCatalog(
-                rawGroup = ch.category,
-                sourceCatalogName = srcCatalog,
-                addonOrPlaylistName = addonName
-            )
-            ch.copy(catalogName = fallback)
-        } else {
-            ch
-        }
+        val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "")
+            .trim()
+            .ifBlank { null }
+        val separatedBucket = M3uParser.resolveBridgeCatalog(
+            rawGroup = ch.category,
+            sourceCatalogName = srcCatalog ?: ch.catalogName,
+            addonOrPlaylistName = addonName
+        )
+        ch.copy(
+            catalogName = separatedBucket,
+            country = ch.country.ifBlank { "BRIDGE" }
+        )
     }
 
     /**
@@ -99,86 +101,47 @@ class NetStarRepository(context: Context) {
             val jobs = enabled.filter { ext ->
                 ext.typeName == ExtensionType.M3U_PLAYLIST.name ||
                     ext.typeName == ExtensionType.STREMIO_ADDON.name ||
-                    (includeBridges && (ext.typeName == ExtensionType.CLOUDSTREAM_REPO.name || ext.typeName == ExtensionType.TORRENT_BRIDGE.name || ext.typeName == ExtensionType.WEB_PROVIDER.name))
+                    (includeBridges && (ext.typeName == ExtensionType.CLOUDSTREAM_REPO.name || ext.typeName == ExtensionType.WEB_PROVIDER.name))
             }.filter { ext ->
                 ext.endpointUrl.startsWith("http://", true) || ext.endpointUrl.startsWith("https://", true)
             }.map { ext ->
                 async {
                     val type = runCatching { ExtensionType.valueOf(ext.typeName) }
                         .getOrDefault(ExtensionType.STREMIO_ADDON)
-                    if (type == ExtensionType.TORRENT_BRIDGE) {
-                        fetcher.fetchAndParse(
-                            rawUrl = ext.endpointUrl,
-                            preferredType = type,
-                            customName = ext.name,
-                            catalogName = ext.catalogName.ifBlank { "Bridge" },
-                            favoriteChannelIds = favChannelIds,
-                            existingExtensionId = ext.id
-                        ).onSuccess { sync ->
-                            dao.upsertExtension(sync.extension)
-                            if (sync.liveChannels.isNotEmpty()) {
-                                val normalized = normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
-                                normalized.map { it.sourcePlaylist }.distinct().forEach { pl ->
-                                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
-                                }
-                                dao.upsertLiveChannels(normalized)
-                                syncedPlaylists++
+                    val isCncBridge = ExtensionManifestFetcher.isCncVerseBridge("${ext.id} ${ext.name} ${ext.endpointUrl}")
+                    fetcher.fetchAndParse(
+                        rawUrl = ext.endpointUrl,
+                        preferredType = type,
+                        customName = ext.name,
+                        catalogName = ext.catalogName.ifBlank { null },
+                        favoriteChannelIds = favChannelIds,
+                        existingExtensionId = ext.id,
+                        skipMediaCatalogs = isCncBridge
+                    ).onSuccess { sync ->
+                        dao.upsertExtension(sync.extension)
+                        if (sync.liveChannels.isNotEmpty()) {
+                            val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
+                                normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
+                            } else {
+                                sync.liveChannels
                             }
-                            if (sync.catalogItems.isNotEmpty()) {
-                                dao.deleteAddonCatalogByProvider(sync.extension.name)
-                                dao.upsertCustomMediaList(sync.catalogItems)
-                                syncedAddons++
+                            targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
+                                dao.deleteNonFavoriteChannelsByPlaylist(pl)
                             }
-                            checkedBridges++
-                        }.onFailure {
-                            fetcher.pingBridge(ext.endpointUrl)
-                                .onSuccess { msg ->
-                                    dao.upsertExtension(
-                                        ext.copy(
-                                            lastSyncedAt = System.currentTimeMillis(),
-                                            statusMessage = "Online · $msg"
-                                        )
-                                    )
-                                    checkedBridges++
-                                }
-                                .onFailure {
-                                    dao.upsertExtension(
-                                        ext.copy(statusMessage = "Offline (start TorrServer or update URL)")
-                                    )
-                                }
+                            dao.upsertLiveChannels(targetChannels)
+                            syncedPlaylists++
                         }
-                    } else {
-                        fetcher.fetchAndParse(
-                            rawUrl = ext.endpointUrl,
-                            preferredType = type,
-                            customName = ext.name,
-                            catalogName = ext.catalogName.ifBlank { null },
-                            favoriteChannelIds = favChannelIds,
-                            existingExtensionId = ext.id
-                        ).onSuccess { sync ->
-                            dao.upsertExtension(sync.extension)
-                            if (sync.liveChannels.isNotEmpty()) {
-                                val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
-                                    normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
-                                } else {
-                                    sync.liveChannels
-                                }
-                                targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
-                                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
-                                }
-                                dao.upsertLiveChannels(targetChannels)
-                                syncedPlaylists++
-                            }
-                            if (sync.catalogItems.isNotEmpty()) {
-                                dao.deleteAddonCatalogByProvider(sync.extension.name)
-                                dao.upsertCustomMediaList(sync.catalogItems)
-                                syncedAddons++
-                            }
-                        }.onFailure { err ->
-                            dao.upsertExtension(
-                                ext.copy(statusMessage = "Sync failed: ${err.message?.take(48) ?: "Network error"}")
-                            )
+                        if (isCncBridge) {
+                            dao.deleteAddonCatalogByProvider(sync.extension.name)
+                        } else if (sync.catalogItems.isNotEmpty()) {
+                            dao.deleteAddonCatalogByProvider(sync.extension.name)
+                            dao.upsertCustomMediaList(sync.catalogItems)
+                            syncedAddons++
                         }
+                    }.onFailure { err ->
+                        dao.upsertExtension(
+                            ext.copy(statusMessage = "Sync failed: ${err.message?.take(48) ?: "Network error"}")
+                        )
                     }
                 }
             }
@@ -203,19 +166,61 @@ class NetStarRepository(context: Context) {
     suspend fun resolveStremioStreams(
         stremioType: String,
         stremioId: String,
-        preferredBaseUrl: String? = null
+        preferredBaseUrl: String? = null,
+        titleHint: String? = null,
+        season: Int? = null,
+        episode: Int? = null,
+        yearHint: String? = null,
+        fallbackIds: List<String> = emptyList()
     ): List<StreamSource> {
         val enabled = dao.getEnabledExtensions()
-        return fetcher.resolveStremioStreams(enabled, stremioType, stremioId, preferredBaseUrl)
+        return fetcher.resolveStremioStreams(
+            addons = enabled,
+            stremioType = stremioType,
+            stremioId = stremioId,
+            preferredBaseUrl = preferredBaseUrl,
+            titleHint = titleHint,
+            season = season,
+            episode = episode,
+            yearHint = yearHint,
+            fallbackIds = fallbackIds
+        )
+    }
+
+    suspend fun fetchMetadataFromAio(
+        stremioType: String,
+        stremioId: String?,
+        titleHint: String,
+        yearHint: String? = null,
+        isSeries: Boolean = false
+    ): ResolvedMetadata {
+        val enabled = dao.getEnabledExtensions()
+        return fetcher.fetchMetadataFromAio(
+            addons = enabled,
+            stremioType = stremioType,
+            stremioId = stremioId,
+            titleHint = titleHint,
+            yearHint = yearHint,
+            isSeries = isSeries
+        )
     }
 
     suspend fun fetchSeriesMeta(
         preferredBaseUrl: String?,
         stremioType: String,
-        stremioId: String
+        stremioId: String,
+        titleHint: String = "",
+        yearHint: String? = null
     ): Pair<String?, List<EpisodeItem>> {
         val enabled = dao.getEnabledExtensions()
-        return fetcher.fetchSeriesMeta(enabled, preferredBaseUrl, stremioType, stremioId)
+        return fetcher.fetchSeriesMeta(
+            addons = enabled,
+            preferredBaseUrl = preferredBaseUrl,
+            stremioType = stremioType,
+            stremioId = stremioId,
+            titleHint = titleHint,
+            yearHint = yearHint
+        )
     }
 
     suspend fun saveContinueWatching(entry: ContinueWatchingEntity) {
@@ -280,12 +285,14 @@ class NetStarRepository(context: Context) {
         catalogName: String? = null
     ): Result<String> {
         val favIds = dao.getFavoriteLiveChannelIds().toSet()
+        val isCncBridge = ExtensionManifestFetcher.isCncVerseBridge("${customName.orEmpty()} $url")
         val result = fetcher.fetchAndParse(
             rawUrl = url,
             preferredType = type,
             customName = customName,
             catalogName = catalogName,
-            favoriteChannelIds = favIds
+            favoriteChannelIds = favIds,
+            skipMediaCatalogs = isCncBridge
         )
         return result.map { sync ->
             dao.upsertExtension(sync.extension)
@@ -300,7 +307,9 @@ class NetStarRepository(context: Context) {
                 }
                 dao.upsertLiveChannels(targetChannels)
             }
-            if (sync.catalogItems.isNotEmpty()) {
+            if (isCncBridge) {
+                dao.deleteAddonCatalogByProvider(sync.extension.name)
+            } else if (sync.catalogItems.isNotEmpty()) {
                 dao.deleteAddonCatalogByProvider(sync.extension.name)
                 dao.upsertCustomMediaList(sync.catalogItems)
             }

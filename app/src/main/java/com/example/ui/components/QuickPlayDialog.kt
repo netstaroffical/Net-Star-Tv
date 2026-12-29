@@ -184,7 +184,7 @@ fun MagnetBridgeDialog(
                     }
                 }
                 Text(
-                    text = "Stream through your configured TorrServer HTTP bridge right inside Net Star's player, or open in an installed torrent client.",
+                    text = "Stream via your custom HTTP torrent proxy or open directly in an installed torrent app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
