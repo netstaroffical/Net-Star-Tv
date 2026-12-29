@@ -10,6 +10,7 @@ import com.example.data.local.DownloadEntity
 import com.example.data.local.ExtensionEntity
 import com.example.data.local.LiveChannelEntity
 import com.example.data.model.AppSettings
+import com.example.data.model.EpisodeItem
 import com.example.data.model.ExtensionType
 import com.example.data.model.MediaItem
 import com.example.data.model.MediaType
@@ -76,6 +77,18 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isResolvingStreams = MutableStateFlow(false)
     val isResolvingStreams: StateFlow<Boolean> = _isResolvingStreams.asStateFlow()
+
+    private val _resolvedSeriesDescription = MutableStateFlow<String?>(null)
+    val resolvedSeriesDescription: StateFlow<String?> = _resolvedSeriesDescription.asStateFlow()
+
+    private val _resolvedSeriesEpisodes = MutableStateFlow<List<EpisodeItem>>(emptyList())
+    val resolvedSeriesEpisodes: StateFlow<List<EpisodeItem>> = _resolvedSeriesEpisodes.asStateFlow()
+
+    private val _isLoadingEpisodes = MutableStateFlow(false)
+    val isLoadingEpisodes: StateFlow<Boolean> = _isLoadingEpisodes.asStateFlow()
+
+    private val _resolvingEpisodeId = MutableStateFlow<String?>(null)
+    val resolvingEpisodeId: StateFlow<String?> = _resolvingEpisodeId.asStateFlow()
 
     private val _lastSyncedAtMs = MutableStateFlow(0L)
     val lastSyncedAtMs: StateFlow<Long> = _lastSyncedAtMs.asStateFlow()
@@ -175,18 +188,114 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     fun loadStreamsForItem(item: MediaItem) {
         val type = item.stremioType ?: return
         val id = item.stremioId ?: return
+        val isSeries = item.type == MediaType.SERIES || type.equals("series", true)
         viewModelScope.launch {
             _isResolvingStreams.value = true
             _resolvedAddonStreams.value = emptyList()
-            val streams = runCatching { repository.resolveStremioStreams(type, id) }
-                .getOrDefault(emptyList())
+            _resolvedSeriesDescription.value = null
+            _resolvedSeriesEpisodes.value = emptyList()
+
+            if (isSeries) {
+                _isLoadingEpisodes.value = true
+                val (metaDesc, episodes) = runCatching {
+                    repository.fetchSeriesMeta(item.addonBaseUrl, type, id)
+                }.getOrDefault(null to emptyList())
+                _resolvedSeriesDescription.value = metaDesc
+                _resolvedSeriesEpisodes.value = episodes
+                _isLoadingEpisodes.value = false
+            }
+
+            val streams = runCatching {
+                repository.resolveStremioStreams(type, id, item.addonBaseUrl)
+            }.getOrDefault(emptyList())
             _resolvedAddonStreams.value = streams
             _isResolvingStreams.value = false
         }
     }
 
+    fun playEpisode(
+        seriesItem: MediaItem,
+        episode: EpisodeItem,
+        preferredEngine: VideoPlayerEngine
+    ) {
+        if (episode.sources.isNotEmpty()) {
+            val primary = episode.sources.first()
+            val cleanUrl = primary.url.trim()
+            if (MagnetParser.isMagnetLink(cleanUrl)) {
+                playDirectOrMagnet(cleanUrl, "${seriesItem.title} S${episode.season}E${episode.number}")
+            } else {
+                val normalized = NetStarHttpClient.normalizeStreamOrAddonUrl(cleanUrl)
+                openPlayer(
+                    PlayerLaunchRequest(
+                        mediaId = "${seriesItem.id}_ep_${episode.id}",
+                        title = "${seriesItem.title} · S${episode.season}E${episode.number}",
+                        subtitle = episode.title,
+                        streamUrl = normalized,
+                        format = StreamFormat.detect(normalized),
+                        isLive = false,
+                        artworkRes = seriesItem.backdropRes ?: seriesItem.posterRes,
+                        artworkUrl = episode.thumbnailUrl ?: seriesItem.backdropUrl ?: seriesItem.posterUrl,
+                        mediaType = MediaType.EPISODE,
+                        subtitleUrl = primary.subtitleUrl,
+                        alternateSources = episode.sources,
+                        preferredEngine = preferredEngine,
+                        headers = primary.headers,
+                        drmLicenseType = primary.drmLicenseType,
+                        drmLicenseKey = primary.drmLicenseKey
+                    )
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _resolvingEpisodeId.value = episode.id
+            emitFeedback("Loading S${episode.season}E${episode.number} streams...")
+            val epType = seriesItem.stremioType?.takeIf { it.isNotBlank() } ?: "series"
+            val resolved = runCatching {
+                repository.resolveStremioStreams(epType, episode.id, seriesItem.addonBaseUrl)
+            }.getOrDefault(emptyList())
+            _resolvingEpisodeId.value = null
+
+            val primary = resolved.firstOrNull()
+            if (primary == null) {
+                emitFeedback("No streams available for S${episode.season}E${episode.number}")
+                return@launch
+            }
+            val cleanUrl = primary.url.trim()
+            if (MagnetParser.isMagnetLink(cleanUrl)) {
+                playDirectOrMagnet(cleanUrl, "${seriesItem.title} S${episode.season}E${episode.number}")
+            } else {
+                val normalized = NetStarHttpClient.normalizeStreamOrAddonUrl(cleanUrl)
+                openPlayer(
+                    PlayerLaunchRequest(
+                        mediaId = "${seriesItem.id}_ep_${episode.id}",
+                        title = "${seriesItem.title} · S${episode.season}E${episode.number}",
+                        subtitle = "${episode.title} · ${primary.quality}",
+                        streamUrl = normalized,
+                        format = StreamFormat.detect(normalized),
+                        isLive = false,
+                        artworkRes = seriesItem.backdropRes ?: seriesItem.posterRes,
+                        artworkUrl = episode.thumbnailUrl ?: seriesItem.backdropUrl ?: seriesItem.posterUrl,
+                        mediaType = MediaType.EPISODE,
+                        subtitleUrl = primary.subtitleUrl,
+                        alternateSources = resolved,
+                        preferredEngine = preferredEngine,
+                        headers = primary.headers,
+                        drmLicenseType = primary.drmLicenseType,
+                        drmLicenseKey = primary.drmLicenseKey
+                    )
+                )
+            }
+        }
+    }
+
     fun clearResolvedStreams() {
         _resolvedAddonStreams.value = emptyList()
+        _resolvedSeriesDescription.value = null
+        _resolvedSeriesEpisodes.value = emptyList()
+        _isLoadingEpisodes.value = false
+        _resolvingEpisodeId.value = null
         _isResolvingStreams.value = false
     }
 
@@ -233,7 +342,10 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                         artworkUrl = item.backdropUrl ?: item.posterUrl,
                         mediaType = item.type,
                         subtitleUrl = primarySource.subtitleUrl,
-                        alternateSources = item.sources
+                        alternateSources = item.sources,
+                        headers = primarySource.headers,
+                        drmLicenseType = primarySource.drmLicenseType,
+                        drmLicenseKey = primarySource.drmLicenseKey
                     )
                 )
             }
@@ -244,7 +356,8 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Plays a Live TV channel directly. If the channel uses a deferred CNCVerse/Stremio
-     * stream marker (netstar-stream://), resolves the playable URL first then opens the player.
+     * stream marker (netstar-stream://), resolves the playable URL first then opens the player
+     * with any ClearKey DRM license info and HTTP headers attached.
      */
     fun playLiveChannelRequest(request: PlayerLaunchRequest) {
         if (ExtensionManifestFetcher.isResolveMarker(request.streamUrl)) {
@@ -253,12 +366,16 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                 repository.resolveLiveChannelStream(request.streamUrl)
                     .onSuccess { source ->
                         val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(source.url)
+                        val mergedHeaders = request.headers + source.headers
                         openPlayer(
                             request.copy(
                                 streamUrl = normalizedUrl,
                                 format = StreamFormat.detect(normalizedUrl),
                                 subtitleUrl = source.subtitleUrl,
-                                alternateSources = listOf(source)
+                                alternateSources = listOf(source),
+                                headers = mergedHeaders,
+                                drmLicenseType = source.drmLicenseType ?: request.drmLicenseType,
+                                drmLicenseKey = source.drmLicenseKey ?: request.drmLicenseKey
                             )
                         )
                     }

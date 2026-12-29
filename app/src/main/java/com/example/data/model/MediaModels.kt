@@ -113,12 +113,16 @@ data class StreamSource(
     val provider: String = "Direct",
     val subtitleUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
-    val isDownloadable: Boolean = format in setOf(
+    val drmLicenseType: String? = null,
+    val drmLicenseKey: String? = null,
+    val isDownloadable: Boolean = drmLicenseKey.isNullOrBlank() && format in setOf(
         StreamFormat.MP4, StreamFormat.MKV, StreamFormat.WEBM,
         StreamFormat.MOV, StreamFormat.AVI, StreamFormat.FLV,
         StreamFormat.WMV, StreamFormat.TS
     )
-)
+) {
+    fun hasClearKeyDrm(): Boolean = ClearKeyUtils.isClearKeyDrm(drmLicenseType, drmLicenseKey)
+}
 
 data class EpisodeItem(
     val id: String,
@@ -128,7 +132,8 @@ data class EpisodeItem(
     val durationLabel: String,
     val synopsis: String,
     val sources: List<StreamSource>,
-    val thumbnailRes: Int? = null
+    val thumbnailRes: Int? = null,
+    val thumbnailUrl: String? = null
 )
 
 data class MediaItem(
@@ -210,6 +215,90 @@ object RegionalPriority {
     }
 }
 
+object ClearKeyUtils {
+
+    fun isClearKeyDrm(licenseType: String?, licenseKey: String?): Boolean {
+        if (licenseKey.isNullOrBlank()) return false
+        val t = licenseType?.trim()?.lowercase().orEmpty()
+        return t.isEmpty() || t.contains("clearkey")
+    }
+
+    /**
+     * Converts either:
+     * - Kodi/JioTV hex pair `kid:key` (supports comma-separated multiple pairs)
+     * - Raw ClearKey JWK JSON `{"keys":[...]}`
+     * into a valid W3C ClearKey JWK JSON payload for Media3 LocalMediaDrmCallback.
+     */
+    fun toClearKeyJwkJson(rawLicenseKey: String?): String? {
+        val clean = rawLicenseKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (clean.startsWith("{")) return clean
+
+        val entries = clean.split(",")
+            .map { it.trim() }
+            .filter { it.contains(":") }
+        if (entries.isEmpty()) return null
+
+        val keyObjects = mutableListOf<String>()
+        for (pair in entries) {
+            val idx = pair.indexOf(':')
+            if (idx <= 0 || idx >= pair.lastIndex) continue
+            val kidHex = pair.substring(0, idx).replace("-", "").replace(" ", "").trim()
+            val keyHex = pair.substring(idx + 1).replace("-", "").replace(" ", "").trim()
+            val kidBytes = hexToBytes(kidHex) ?: continue
+            val keyBytes = hexToBytes(keyHex) ?: continue
+            val kidB64 = base64UrlNoPadding(kidBytes)
+            val keyB64 = base64UrlNoPadding(keyBytes)
+            keyObjects.add("""{"kty":"oct","k":"$keyB64","kid":"$kidB64"}""")
+        }
+        if (keyObjects.isEmpty()) return null
+        return """{"keys":[${keyObjects.joinToString(",")}],"type":"temporary"}"""
+    }
+
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        return runCatching {
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        }.getOrNull()
+    }
+
+    private fun base64UrlNoPadding(bytes: ByteArray): String {
+        return android.util.Base64.encodeToString(
+            bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+        )
+    }
+}
+
+object StreamHeaderUtils {
+    fun encodeHeaders(headers: Map<String, String>): String? {
+        if (headers.isEmpty()) return null
+        val obj = org.json.JSONObject()
+        headers.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) obj.put(k.trim(), v.trim())
+        }
+        return if (obj.length() > 0) obj.toString() else null
+    }
+
+    fun decodeHeaders(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(json)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = obj.optString(key)
+                    if (key.isNotBlank() && value.isNotBlank()) {
+                        put(key, value)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+}
+
 data class PlayerLaunchRequest(
     val mediaId: String,
     val title: String,
@@ -224,8 +313,18 @@ data class PlayerLaunchRequest(
     val subtitleUrl: String? = null,
     val isOffline: Boolean = false,
     val alternateSources: List<StreamSource> = emptyList(),
-    val preferredEngine: VideoPlayerEngine = VideoPlayerEngine.AUTO
-)
+    val preferredEngine: VideoPlayerEngine = VideoPlayerEngine.AUTO,
+    val headers: Map<String, String> = emptyMap(),
+    val drmLicenseType: String? = null,
+    val drmLicenseKey: String? = null
+) {
+    fun hasClearKeyDrm(): Boolean = ClearKeyUtils.isClearKeyDrm(drmLicenseType, drmLicenseKey)
+
+    fun requiresExoPlayer(): Boolean =
+        hasClearKeyDrm() ||
+            format == StreamFormat.DASH ||
+            streamUrl.contains(".mpd", ignoreCase = true)
+}
 
 data class ParsedMagnet(
     val rawUri: String,

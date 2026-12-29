@@ -10,6 +10,7 @@ import com.example.data.local.NetStarDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.WatchlistEntity
 import com.example.data.model.AppSettings
+import com.example.data.model.EpisodeItem
 import com.example.data.model.ExtensionType
 import com.example.data.model.MediaItem
 import com.example.data.model.MediaType
@@ -44,9 +45,11 @@ class NetStarRepository(context: Context) {
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        // Purge any legacy hardcoded packs if upgrading from v1
+        // Purge legacy hardcoded packs & retired Cinemeta default when upgrading
         dao.deleteExtension("ext_builtin_open_cinema")
         dao.deleteExtension("ext_builtin_iptv_starter")
+        dao.deleteExtension("ext_db_cinemeta")
+        dao.deleteAddonCatalogByProvider("Cinemeta Movie Database")
         dao.deleteLegacyBuiltinChannels()
 
         SeedCatalog.seedExtensions().forEach { ext ->
@@ -169,9 +172,22 @@ class NetStarRepository(context: Context) {
         }
     }
 
-    suspend fun resolveStremioStreams(stremioType: String, stremioId: String): List<StreamSource> {
+    suspend fun resolveStremioStreams(
+        stremioType: String,
+        stremioId: String,
+        preferredBaseUrl: String? = null
+    ): List<StreamSource> {
         val enabled = dao.getEnabledExtensions()
-        return fetcher.resolveStremioStreams(enabled, stremioType, stremioId)
+        return fetcher.resolveStremioStreams(enabled, stremioType, stremioId, preferredBaseUrl)
+    }
+
+    suspend fun fetchSeriesMeta(
+        preferredBaseUrl: String?,
+        stremioType: String,
+        stremioId: String
+    ): Pair<String?, List<EpisodeItem>> {
+        val enabled = dao.getEnabledExtensions()
+        return fetcher.fetchSeriesMeta(enabled, preferredBaseUrl, stremioType, stremioId)
     }
 
     suspend fun saveContinueWatching(entry: ContinueWatchingEntity) {

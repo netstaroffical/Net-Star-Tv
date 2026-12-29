@@ -1,6 +1,8 @@
 package com.example.data.network
 
 import com.example.data.local.LiveChannelEntity
+import com.example.data.model.ClearKeyUtils
+import com.example.data.model.StreamHeaderUtils
 
 object M3uParser {
 
@@ -21,7 +23,7 @@ object M3uParser {
         sourcePlaylist: String = "Imported M3U",
         catalogName: String = "",
         favoriteIds: Set<String> = emptySet(),
-        maxChannels: Int = 250
+        maxChannels: Int = 400
     ): List<LiveChannelEntity> {
         val lines = rawContent.lineSequence()
             .map { it.trim() }
@@ -34,6 +36,9 @@ object M3uParser {
         var currentCategory = catalogName.ifBlank { "Others" }
         var currentCountry = "INTL"
         var currentId: String? = null
+        var currentDrmType: String? = null
+        var currentDrmKey: String? = null
+        val currentHeaders = linkedMapOf<String, String>()
 
         for (line in lines) {
             if (channels.size >= maxChannels) break
@@ -59,23 +64,72 @@ object M3uParser {
                     currentId = attrs["tvg-id"]?.takeIf { it.isNotBlank() }
                 }
 
+                line.startsWith("#KODIPROP:", ignoreCase = true) -> {
+                    val prop = line.substringAfter(":", "").trim()
+                    val eqIdx = prop.indexOf('=')
+                    if (eqIdx > 0 && eqIdx < prop.lastIndex) {
+                        val key = prop.substring(0, eqIdx).trim().lowercase()
+                        val value = prop.substring(eqIdx + 1).trim()
+                        when (key) {
+                            "inputstream.adaptive.license_type" -> {
+                                currentDrmType = normalizeLicenseType(value)
+                            }
+                            "inputstream.adaptive.license_key" -> {
+                                currentDrmKey = value
+                            }
+                            "inputstream.adaptive.stream_headers" -> {
+                                parseInlineQueryHeaders(value, currentHeaders)
+                            }
+                        }
+                    }
+                }
+
+                line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
+                    val opt = line.substringAfter(":", "").trim()
+                    val eqIdx = opt.indexOf('=')
+                    if (eqIdx > 0 && eqIdx < opt.lastIndex) {
+                        val key = opt.substring(0, eqIdx).trim().lowercase()
+                        val value = opt.substring(eqIdx + 1).trim()
+                        if (value.isNotEmpty()) {
+                            when (key) {
+                                "http-user-agent" -> currentHeaders["User-Agent"] = value
+                                "http-referrer", "http-referer" -> currentHeaders["Referer"] = value
+                                "http-cookie" -> currentHeaders["Cookie"] = value
+                                "http-origin" -> currentHeaders["Origin"] = value
+                                else -> if (key.startsWith("http-")) {
+                                    val headerName = key.removePrefix("http-")
+                                        .split("-")
+                                        .joinToString("-") { part -> part.replaceFirstChar { it.uppercase() } }
+                                    currentHeaders[headerName] = value
+                                }
+                            }
+                        }
+                    }
+                }
+
                 line.startsWith("#") -> {
-                    // Ignore directives
+                    // Ignore other directives
                 }
 
                 line.startsWith("http://", ignoreCase = true) ||
                     line.startsWith("https://", ignoreCase = true) ||
                     line.startsWith("rtsp://", ignoreCase = true) ||
                     line.startsWith("rtmp://", ignoreCase = true) -> {
-                    val name = currentName ?: line.substringAfterLast('/').substringBefore('?').ifBlank {
+                    val (cleanStreamUrl, pipeHeaders) = splitPipeHeaders(line)
+                    val mergedHeaders = linkedMapOf<String, String>()
+                    mergedHeaders.putAll(currentHeaders)
+                    mergedHeaders.putAll(pipeHeaders)
+
+                    val name = currentName ?: cleanStreamUrl.substringAfterLast('/').substringBefore('?').ifBlank {
                         "Stream ${channels.size + 1}"
                     }
                     val resolvedCatalog = catalogName.ifBlank {
                         normalizeCatalogBucket(currentCategory, sourcePlaylist)
                     }
-                    val quality = detectQualityBadge(name, line)
+                    val hasClearKey = ClearKeyUtils.isClearKeyDrm(currentDrmType, currentDrmKey)
+                    val quality = detectQualityBadge(name, cleanStreamUrl, hasClearKey)
                     // Deterministic ID so refreshing playlists preserves favorites cleanly!
-                    val stableKey = "$sourcePlaylist|${currentId ?: name}|$line"
+                    val stableKey = "$sourcePlaylist|${currentId ?: name}|$cleanStreamUrl"
                     val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
 
                     channels.add(
@@ -84,12 +138,15 @@ object M3uParser {
                             name = name,
                             category = currentCategory,
                             catalogName = resolvedCatalog,
-                            streamUrl = line,
+                            streamUrl = cleanStreamUrl,
                             logoUrl = currentLogo,
                             quality = quality,
                             country = currentCountry,
                             sourcePlaylist = sourcePlaylist,
-                            isFavorite = favoriteIds.contains(stableId)
+                            isFavorite = favoriteIds.contains(stableId),
+                            drmLicenseType = currentDrmType,
+                            drmLicenseKey = currentDrmKey,
+                            headersJson = StreamHeaderUtils.encodeHeaders(mergedHeaders)
                         )
                     )
                     currentName = null
@@ -97,20 +154,69 @@ object M3uParser {
                     currentCategory = catalogName.ifBlank { "Others" }
                     currentCountry = "INTL"
                     currentId = null
+                    currentDrmType = null
+                    currentDrmKey = null
+                    currentHeaders.clear()
                 }
             }
         }
         return channels.distinctBy { it.id }
     }
 
-    private fun detectQualityBadge(name: String, url: String): String {
+    private fun normalizeLicenseType(raw: String): String {
+        val lower = raw.trim().lowercase()
+        return when {
+            lower.contains("clearkey") -> "clearkey"
+            else -> raw.trim()
+        }
+    }
+
+    /**
+     * Handles JioTV+/Kodi pipe-style URL headers:
+     * https://example.com/stream.mpd|User-Agent=Mozilla/5.0&Referer=https://example.com&Cookie=abc=1
+     */
+    private fun splitPipeHeaders(rawLine: String): Pair<String, Map<String, String>> {
+        val pipeIdx = rawLine.indexOf('|')
+        if (pipeIdx <= 0) return rawLine to emptyMap()
+        val urlPart = rawLine.substring(0, pipeIdx).trim()
+        val headerPart = rawLine.substring(pipeIdx + 1).trim()
+        val headers = linkedMapOf<String, String>()
+        parseInlineQueryHeaders(headerPart, headers)
+        return urlPart to headers
+    }
+
+    private fun parseInlineQueryHeaders(raw: String, out: MutableMap<String, String>) {
+        raw.split("&").forEach { token ->
+            val eqIdx = token.indexOf('=')
+            if (eqIdx > 0 && eqIdx < token.lastIndex) {
+                val rawKey = token.substring(0, eqIdx).trim()
+                val rawVal = token.substring(eqIdx + 1).trim()
+                val decodedVal = runCatching {
+                    java.net.URLDecoder.decode(rawVal, "UTF-8")
+                }.getOrDefault(rawVal)
+                val normalizedKey = when (rawKey.lowercase()) {
+                    "user-agent", "ua" -> "User-Agent"
+                    "referer", "referrer" -> "Referer"
+                    "cookie" -> "Cookie"
+                    "origin" -> "Origin"
+                    else -> rawKey
+                }
+                if (normalizedKey.isNotBlank() && decodedVal.isNotBlank()) {
+                    out[normalizedKey] = decodedVal
+                }
+            }
+        }
+    }
+
+    private fun detectQualityBadge(name: String, url: String, hasClearKey: Boolean): String {
         val combined = "$name $url".lowercase()
         return when {
+            hasClearKey -> "DRM"
             combined.contains("4k") || combined.contains("2160") || combined.contains("uhd") -> "4K"
             combined.contains("1080") || combined.contains("fhd") -> "FHD"
             combined.contains("720") || combined.contains("hd") -> "HD"
-            combined.contains(".m3u8") -> "HLS"
             combined.contains(".mpd") -> "DASH"
+            combined.contains(".m3u8") -> "HLS"
             else -> "LIVE"
         }
     }

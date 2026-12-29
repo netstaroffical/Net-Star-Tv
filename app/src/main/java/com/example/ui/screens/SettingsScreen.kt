@@ -689,7 +689,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Default Movie DB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Cinemeta (Stremio Addon)", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Text("AIOMetadata + CNCVerse Bridge", style = MaterialTheme.typography.labelSmall, color = Color.White)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

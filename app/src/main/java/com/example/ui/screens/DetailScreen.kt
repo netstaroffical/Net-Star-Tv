@@ -63,7 +63,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.EpisodeItem
 import com.example.data.model.MediaItem
+import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
@@ -84,7 +86,12 @@ fun DetailScreen(
     resumePositionMs: Long,
     resolvedAddonStreams: List<StreamSource>,
     isResolvingStreams: Boolean,
+    resolvedSeriesDescription: String? = null,
+    resolvedSeriesEpisodes: List<EpisodeItem> = emptyList(),
+    isLoadingEpisodes: Boolean = false,
+    resolvingEpisodeId: String? = null,
     onLoadAddonStreams: (MediaItem) -> Unit,
+    onPlayEpisode: (MediaItem, EpisodeItem, VideoPlayerEngine) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     onToggleWatchlist: () -> Unit,
     onPlayRequest: (PlayerLaunchRequest) -> Unit,
@@ -98,6 +105,20 @@ fun DetailScreen(
     }
 
     var selectedEngine by remember { mutableStateOf(VideoPlayerEngine.AUTO) }
+    var selectedSeason by remember(item.id) { mutableStateOf(0) } // 0 = All Seasons
+
+    val allEpisodes = remember(item.episodes, resolvedSeriesEpisodes) {
+        if (resolvedSeriesEpisodes.isNotEmpty()) resolvedSeriesEpisodes else item.episodes
+    }
+    val seasons = remember(allEpisodes) {
+        allEpisodes.map { it.season }.distinct().sorted()
+    }
+    val visibleEpisodes = remember(allEpisodes, selectedSeason) {
+        if (selectedSeason == 0) allEpisodes else allEpisodes.filter { it.season == selectedSeason }
+    }
+    val isSeries = item.type == MediaType.SERIES || item.stremioType.equals("series", true) || allEpisodes.isNotEmpty()
+    val displayDescription = item.description.ifBlank { resolvedSeriesDescription.orEmpty() }
+
     val allSources = (item.sources + resolvedAddonStreams).distinctBy { it.url }
     val primarySource = allSources.firstOrNull()
     val downloadableSource = allSources.firstOrNull { it.isDownloadable }
@@ -187,6 +208,9 @@ fun DetailScreen(
                 ) {
                     FormatBadge(text = item.catalogName)
                     FormatBadge(text = item.providerName, contentColor = StellarViolet)
+                    if (isSeries && allEpisodes.isNotEmpty()) {
+                        FormatBadge(text = "${allEpisodes.size} Episodes", contentColor = StarlightCyan)
+                    }
                     if (item.rating.isNotBlank() && item.rating != "EXT") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -232,12 +256,14 @@ fun DetailScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = item.description,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (displayDescription.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = displayDescription,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(18.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -261,13 +287,18 @@ fun DetailScreen(
                                             artworkUrl = item.backdropUrl ?: item.posterUrl,
                                             mediaType = item.type,
                                             alternateSources = allSources,
-                                            preferredEngine = selectedEngine
+                                            preferredEngine = selectedEngine,
+                                            headers = primarySource.headers,
+                                            drmLicenseType = primarySource.drmLicenseType,
+                                            drmLicenseKey = primarySource.drmLicenseKey
                                         )
                                     )
                                 }
+                            } else if (allEpisodes.isNotEmpty()) {
+                                onPlayEpisode(item, allEpisodes.first(), selectedEngine)
                             }
                         },
-                        enabled = primarySource != null,
+                        enabled = primarySource != null || allEpisodes.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = ObsidianBlack
@@ -280,7 +311,13 @@ fun DetailScreen(
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (resumePositionMs > 5_000L) "Resume" else "Play Now")
+                        Text(
+                            when {
+                                resumePositionMs > 5_000L -> "Resume"
+                                primarySource == null && allEpisodes.isNotEmpty() -> "Play S${allEpisodes.first().season}E${allEpisodes.first().number}"
+                                else -> "Play Now"
+                            }
+                        )
                     }
                     OutlinedButton(
                         onClick = {
@@ -334,6 +371,68 @@ fun DetailScreen(
                     IconicSpecChip(Icons.Filled.HighQuality, "4K / HD")
                     IconicSpecChip(Icons.Filled.Audiotrack, "Multi-Audio")
                     IconicSpecChip(Icons.Filled.AspectRatio, "6 Fit Modes")
+                }
+            }
+        }
+
+        // Web Series Episodes Section (shows Total Episodes count & direct streaming)
+        if (isSeries) {
+            item(key = "episodes_header") {
+                SectionHeader(
+                    title = if (allEpisodes.isNotEmpty()) "Episodes (${allEpisodes.size} Total)" else "Episodes",
+                    subtitle = when {
+                        isLoadingEpisodes -> "Fetching episode list from bridge / AIOMetadata..."
+                        allEpisodes.isNotEmpty() -> "Tap any episode to stream immediately"
+                        else -> "No episode list returned by metadata addon"
+                    },
+                    modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)
+                )
+            }
+            if (isLoadingEpisodes) {
+                item(key = "episodes_loading") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = StarlightCyan, modifier = Modifier.size(20.dp))
+                        Text("Loading web series episodes...", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (seasons.size > 1) {
+                item(key = "season_filter_row") {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = selectedSeason == 0,
+                                onClick = { selectedSeason = 0 },
+                                label = { Text("All (${allEpisodes.size})") }
+                            )
+                        }
+                        items(seasons.size) { idx ->
+                            val sNum = seasons[idx]
+                            val count = allEpisodes.count { it.season == sNum }
+                            FilterChip(
+                                selected = selectedSeason == sNum,
+                                onClick = { selectedSeason = sNum },
+                                label = { Text("Season $sNum ($count)") }
+                            )
+                        }
+                    }
+                }
+            }
+            if (visibleEpisodes.isNotEmpty()) {
+                items(visibleEpisodes, key = { "ep_${it.id}_${it.season}_${it.number}" }) { ep ->
+                    EpisodeRowCard(
+                        episode = ep,
+                        isResolving = resolvingEpisodeId == ep.id,
+                        onPlay = { onPlayEpisode(item, ep, selectedEngine) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+                    )
                 }
             }
         }
@@ -397,7 +496,10 @@ fun DetailScreen(
                                     artworkUrl = item.backdropUrl ?: item.posterUrl,
                                     mediaType = item.type,
                                     alternateSources = allSources,
-                                    preferredEngine = selectedEngine
+                                    preferredEngine = selectedEngine,
+                                    headers = source.headers,
+                                    drmLicenseType = source.drmLicenseType,
+                                    drmLicenseKey = source.drmLicenseKey
                                 )
                             )
                         }
@@ -407,6 +509,110 @@ fun DetailScreen(
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRowCard(
+    episode: EpisodeItem,
+    isResolving: Boolean,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .tvFocusable(shape = RoundedCornerShape(14.dp))
+            .clickable(enabled = !isResolving, onClick = onPlay)
+            .testTag("episode_card_s${episode.season}_e${episode.number}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .width(78.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                if (!episode.thumbnailUrl.isNullOrBlank()) {
+                    NetStarArtwork(
+                        drawableRes = episode.thumbnailRes,
+                        imageUrl = episode.thumbnailUrl,
+                        contentDescription = episode.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "S${episode.season}E${episode.number}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StarlightCyan
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FormatBadge(text = "S${episode.season} · E${episode.number}", contentColor = StarlightCyan)
+                    if (episode.durationLabel.isNotBlank()) {
+                        Text(
+                            text = episode.durationLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = episode.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+                if (episode.synopsis.isNotBlank()) {
+                    Text(
+                        text = episode.synopsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(48.dp)
+            ) {
+                if (isResolving) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = StarlightCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "Stream episode ${episode.number}",
+                        tint = StarlightCyan
+                    )
+                }
             }
         }
     }

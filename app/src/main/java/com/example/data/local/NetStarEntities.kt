@@ -36,7 +36,10 @@ data class LiveChannelEntity(
     val quality: String = "HD",
     val country: String = "INTL",
     val sourcePlaylist: String = "Custom M3U",
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val drmLicenseType: String? = null,
+    val drmLicenseKey: String? = null,
+    val headersJson: String? = null
 )
 
 @Entity(tableName = "extensions")

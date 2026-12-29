@@ -4,10 +4,13 @@ import android.util.Log
 import com.example.data.local.CustomMediaEntity
 import com.example.data.local.ExtensionEntity
 import com.example.data.local.LiveChannelEntity
+import com.example.data.model.ClearKeyUtils
+import com.example.data.model.EpisodeItem
 import com.example.data.model.ExtensionType
 import com.example.data.model.MediaType
 import com.example.data.model.RegionalPriority
 import com.example.data.model.StreamFormat
+import com.example.data.model.StreamHeaderUtils
 import com.example.data.model.StreamSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -535,6 +538,9 @@ class ExtensionManifestFetcher {
 
             val qualityLabel = if (isResolveMarker(finalStreamUrl)) "LIVE"
             else StreamFormat.detect(finalStreamUrl).badge
+            val parsedHeaders = parseStreamHeaders(obj)
+            val (drmType, drmKey) = parseStreamDrm(obj)
+            val finalQuality = if (ClearKeyUtils.isClearKeyDrm(drmType, drmKey)) "DRM" else qualityLabel
 
             out.add(
                 LiveChannelEntity(
@@ -546,10 +552,13 @@ class ExtensionManifestFetcher {
                     catalogName = "Others",
                     streamUrl = finalStreamUrl,
                     logoUrl = logo,
-                    quality = qualityLabel,
+                    quality = finalQuality,
                     country = obj.optString("country").ifBlank { "BRIDGE" }.uppercase(),
                     sourcePlaylist = sourceName,
-                    isFavorite = favoriteChannelIds.contains(stableId)
+                    isFavorite = favoriteChannelIds.contains(stableId),
+                    drmLicenseType = drmType,
+                    drmLicenseKey = drmKey,
+                    headersJson = StreamHeaderUtils.encodeHeaders(parsedHeaders)
                 )
             )
         }
@@ -735,13 +744,19 @@ class ExtensionManifestFetcher {
                         ?: continue
                     val label = s.optString("title").ifBlank { s.optString("name").ifBlank { "Live Stream" } }
                     val quality = s.optString("name").ifBlank { StreamFormat.detect(directUrl).badge }
+                    val headers = parseStreamHeaders(s)
+                    val (drmType, drmKey) = parseStreamDrm(s)
+                    val cleanQuality = if (ClearKeyUtils.isClearKeyDrm(drmType, drmKey)) "DRM · ${quality.take(12)}" else quality.take(18)
                     return@runCatching StreamSource(
                         id = "live_${stremioId}_$i",
                         label = label.lineSequence().firstOrNull() ?: label,
                         url = directUrl,
-                        quality = quality.take(18),
+                        quality = cleanQuality,
                         format = StreamFormat.detect(directUrl),
-                        provider = "Bridge Live"
+                        provider = "Bridge Live",
+                        headers = headers,
+                        drmLicenseType = drmType,
+                        drmLicenseKey = drmKey
                     )
                 }
                 throw IllegalStateException("No playable stream URL in channel response")
@@ -749,21 +764,152 @@ class ExtensionManifestFetcher {
         }
     }
 
+    /**
+     * Fetch full web series metadata & episode list from /meta/{type}/{id}.json.
+     * Queries the item's originating addon (e.g., CNCVerse) first, then enabled metadata addons (e.g., AIOMetadata).
+     */
+    suspend fun fetchSeriesMeta(
+        addons: List<ExtensionEntity>,
+        preferredBaseUrl: String?,
+        stremioType: String,
+        stremioId: String
+    ): Pair<String?, List<EpisodeItem>> = withContext(Dispatchers.IO) {
+        val candidateBases = buildList {
+            preferredBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http", true) }?.let { add(it) }
+            addons.filter {
+                it.isEnabled &&
+                    (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
+                    it.endpointUrl.contains("manifest.json", true)
+            }.forEach { addon ->
+                val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
+                if (base.startsWith("http", true) && base !in this) add(base)
+            }
+        }
+
+        val encodedType = URLEncoder.encode(stremioType, "UTF-8")
+        val encodedId = URLEncoder.encode(stremioId, "UTF-8")
+        var fallbackDescription: String? = null
+
+        for (base in candidateBases) {
+            val metaEndpoint = "$base/meta/$encodedType/$encodedId.json"
+            try {
+                val req = Request.Builder()
+                    .url(metaEndpoint)
+                    .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        Log.w(TAG, "Meta HTTP ${res.code} from $metaEndpoint")
+                        return@use
+                    }
+                    val body = res.body?.string().orEmpty()
+                    if (!body.trimStart().startsWith("{")) return@use
+                    val metaObj = JSONObject(body).optJSONObject("meta") ?: return@use
+                    val desc = metaObj.optString("description")
+                        .ifBlank { metaObj.optString("overview") }
+                        .trim()
+                        .takeIf { it.isNotBlank() }
+                    if (fallbackDescription == null && desc != null) fallbackDescription = desc
+
+                    val videosArr = metaObj.optJSONArray("videos") ?: return@use
+                    val episodes = mutableListOf<EpisodeItem>()
+                    for (i in 0 until videosArr.length()) {
+                        val v = videosArr.optJSONObject(i) ?: continue
+                        val epId = v.optString("id").ifBlank { "$stremioId:${v.optInt("season", 1)}:${v.optInt("episode", i + 1)}" }
+                        val seasonNum = v.optInt("season", 1).coerceAtLeast(1)
+                        val epNum = v.optInt("episode", v.optInt("number", i + 1)).coerceAtLeast(1)
+                        val epTitle = v.optString("title")
+                            .ifBlank { v.optString("name") }
+                            .ifBlank { "Episode $epNum" }
+                        val epOverview = v.optString("overview")
+                            .ifBlank { v.optString("description") }
+                            .trim()
+                        val released = v.optString("released")
+                            .substringBefore("T")
+                            .ifBlank { v.optString("firstAired").substringBefore("T") }
+                        val thumb = v.optString("thumbnail")
+                            .ifBlank { v.optString("poster") }
+                            .takeIf { it.startsWith("http") }
+
+                        val inlineSources = mutableListOf<StreamSource>()
+                        val inlineUrl = v.optString("streamUrl").ifBlank { v.optString("url") }
+                        if (inlineUrl.startsWith("http", true) || inlineUrl.startsWith("magnet:", true)) {
+                            val (drmType, drmKey) = parseStreamDrm(v)
+                            inlineSources.add(
+                                StreamSource(
+                                    id = "${epId}_inline",
+                                    label = epTitle,
+                                    url = inlineUrl,
+                                    quality = StreamFormat.detect(inlineUrl).badge,
+                                    format = StreamFormat.detect(inlineUrl),
+                                    provider = "Bridge",
+                                    headers = parseStreamHeaders(v),
+                                    drmLicenseType = drmType,
+                                    drmLicenseKey = drmKey
+                                )
+                            )
+                        }
+                        val epStreamsArr = v.optJSONArray("streams")
+                        if (epStreamsArr != null) {
+                            for (j in 0 until epStreamsArr.length()) {
+                                val sObj = epStreamsArr.optJSONObject(j) ?: continue
+                                parseStreamJsonObject(sObj, "${epId}_s_$j", "Bridge")?.let {
+                                    inlineSources.add(it)
+                                }
+                            }
+                        }
+
+                        episodes.add(
+                            EpisodeItem(
+                                id = epId,
+                                season = seasonNum,
+                                number = epNum,
+                                title = epTitle,
+                                durationLabel = released.ifBlank { "S${seasonNum} · E${epNum}" },
+                                synopsis = epOverview,
+                                sources = inlineSources,
+                                thumbnailUrl = thumb
+                            )
+                        )
+                    }
+                    if (episodes.isNotEmpty()) {
+                        val sorted = episodes.sortedWith(compareBy({ it.season }, { it.number }))
+                        Log.d(TAG, "Loaded ${sorted.size} episodes for $stremioId from $base")
+                        return@withContext (desc ?: fallbackDescription) to sorted
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Series meta fetch failed for $metaEndpoint: ${e.message}", e)
+            }
+        }
+        fallbackDescription to emptyList()
+    }
+
     suspend fun resolveStremioStreams(
         addons: List<ExtensionEntity>,
         stremioType: String,
-        stremioId: String
+        stremioId: String,
+        preferredBaseUrl: String? = null
     ): List<StreamSource> = withContext(Dispatchers.IO) {
         val results = mutableListOf<StreamSource>()
         val encodedType = URLEncoder.encode(stremioType, "UTF-8")
         val encodedId = URLEncoder.encode(stremioId, "UTF-8")
 
-        addons.filter {
-            it.isEnabled &&
-                (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
-                it.endpointUrl.contains("manifest.json", true)
-        }.forEach { addon ->
-            val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
+        val endpoints = buildList {
+            preferredBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http", true) }?.let {
+                add(it to "Bridge")
+            }
+            addons.filter {
+                it.isEnabled &&
+                    (it.typeName == ExtensionType.STREMIO_ADDON.name || it.typeName == ExtensionType.TORRENT_BRIDGE.name) &&
+                    it.endpointUrl.contains("manifest.json", true)
+            }.forEach { addon ->
+                val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
+                if (none { it.first == base }) add(base to addon.name)
+            }
+        }
+
+        endpoints.forEach { (base, providerName) ->
             val streamEndpoint = "$base/stream/$encodedType/$encodedId.json"
             try {
                 val req = Request.Builder()
@@ -772,38 +918,125 @@ class ExtensionManifestFetcher {
                     .build()
                 client.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) {
-                        Log.w(TAG, "Stream resolve HTTP ${res.code} from ${addon.name}: $streamEndpoint")
+                        Log.w(TAG, "Stream resolve HTTP ${res.code} from $providerName: $streamEndpoint")
                         return@use
                     }
                     val body = res.body?.string().orEmpty()
                     if (!body.trimStart().startsWith("{")) return@use
                     val streamsArr = JSONObject(body).optJSONArray("streams") ?: return@use
-                    for (i in 0 until minOf(streamsArr.length(), 20)) {
+                    for (i in 0 until minOf(streamsArr.length(), 25)) {
                         val s = streamsArr.optJSONObject(i) ?: continue
-                        val directUrl = s.optString("url")
-                            .ifBlank { s.optString("externalUrl") }
-                            .takeIf { it.startsWith("http", true) || it.startsWith("rtsp", true) || it.startsWith("rtmp", true) }
-                        val infoHash = s.optString("infoHash").takeIf { it.isNotBlank() }
-                        val finalUrl = directUrl ?: infoHash?.let { "magnet:?xt=urn:btih:$it" } ?: continue
-                        val title = s.optString("title").ifBlank { s.optString("name").ifBlank { "Stream ${i + 1}" } }
-                        val quality = s.optString("name").ifBlank { StreamFormat.detect(finalUrl).badge }
-                        results.add(
-                            StreamSource(
-                                id = "${addon.id}_s_$i",
-                                label = title.lineSequence().firstOrNull() ?: title,
-                                url = finalUrl,
-                                quality = quality.take(18),
-                                format = StreamFormat.detect(finalUrl),
-                                provider = addon.name
-                            )
-                        )
+                        parseStreamJsonObject(s, "${providerName.hashCode()}_s_$i", providerName)?.let {
+                            results.add(it)
+                        }
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Stream resolve error from ${addon.name}: ${e.message}", e)
+                Log.e(TAG, "Stream resolve error from $providerName: ${e.message}", e)
             }
         }
-        results
+        results.distinctBy { it.url }
+    }
+
+    private fun parseStreamJsonObject(
+        s: JSONObject,
+        id: String,
+        providerName: String
+    ): StreamSource? {
+        val directUrl = s.optString("url")
+            .ifBlank { s.optString("externalUrl") }
+            .takeIf { it.startsWith("http", true) || it.startsWith("rtsp", true) || it.startsWith("rtmp", true) }
+        val infoHash = s.optString("infoHash").takeIf { it.isNotBlank() }
+        val finalUrl = directUrl ?: infoHash?.let { "magnet:?xt=urn:btih:$it" } ?: return null
+        val title = s.optString("title").ifBlank { s.optString("name").ifBlank { "Stream" } }
+        val quality = s.optString("name").ifBlank { StreamFormat.detect(finalUrl).badge }
+        val headers = parseStreamHeaders(s)
+        val (drmType, drmKey) = parseStreamDrm(s)
+        val qualityBadge = if (ClearKeyUtils.isClearKeyDrm(drmType, drmKey)) "DRM · ${quality.take(12)}" else quality.take(18)
+        return StreamSource(
+            id = id,
+            label = title.lineSequence().firstOrNull() ?: title,
+            url = finalUrl,
+            quality = qualityBadge,
+            format = StreamFormat.detect(finalUrl),
+            provider = providerName,
+            headers = headers,
+            drmLicenseType = drmType,
+            drmLicenseKey = drmKey
+        )
+    }
+
+    private fun parseStreamHeaders(obj: JSONObject): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        // Standard Stremio behaviorHints.proxyHeaders.request
+        obj.optJSONObject("behaviorHints")
+            ?.optJSONObject("proxyHeaders")
+            ?.optJSONObject("request")
+            ?.let { copyJsonObjectStrings(it, map) }
+        // Direct headers object
+        obj.optJSONObject("headers")?.let { copyJsonObjectStrings(it, map) }
+        obj.optString("userAgent").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("User-Agent", it) }
+        obj.optString("referer").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Referer", it) }
+        obj.optString("referrer").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Referer", it) }
+        obj.optString("cookie").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Cookie", it) }
+        return map
+    }
+
+    private fun parseStreamDrm(obj: JSONObject): Pair<String?, String?> {
+        val drmObj = obj.optJSONObject("drm")
+        var licenseType = drmObj?.optString("licenseType")
+            ?.ifBlank { drmObj.optString("type") }
+            ?.ifBlank { null }
+            ?: obj.optString("licenseType").ifBlank { obj.optString("license_type") }.ifBlank { null }
+
+        var licenseKey = drmObj?.optString("licenseKey")
+            ?.ifBlank { drmObj.optString("license_key") }
+            ?.ifBlank { null }
+            ?: obj.optString("licenseKey").ifBlank { obj.optString("license_key") }.ifBlank { null }
+
+        // Support keyId + key fields (common in JioTV+ APIs)
+        if (licenseKey.isNullOrBlank()) {
+            val kid = drmObj?.optString("keyId")?.ifBlank { drmObj.optString("kid") }
+                ?.takeIf { it.isNotBlank() }
+                ?: obj.optString("keyId").ifBlank { obj.optString("kid") }.takeIf { it.isNotBlank() }
+            val key = drmObj?.optString("key")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("key").takeIf { it.isNotBlank() }
+            if (kid != null && key != null) {
+                licenseType = licenseType ?: "clearkey"
+                licenseKey = "$kid:$key"
+            }
+        }
+
+        // Support clearKeys JSON map {"kid":"key"}
+        if (licenseKey.isNullOrBlank()) {
+            val clearKeysObj = drmObj?.optJSONObject("clearKeys") ?: obj.optJSONObject("clearKeys")
+            if (clearKeysObj != null && clearKeysObj.length() > 0) {
+                val pairs = mutableListOf<String>()
+                val keys = clearKeysObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = clearKeysObj.optString(k)
+                    if (k.isNotBlank() && v.isNotBlank()) pairs.add("$k:$v")
+                }
+                if (pairs.isNotEmpty()) {
+                    licenseType = "clearkey"
+                    licenseKey = pairs.joinToString(",")
+                }
+            }
+        }
+
+        return licenseType?.lowercase()?.let { if (it.contains("clearkey")) "clearkey" else licenseType } to licenseKey
+    }
+
+    private fun copyJsonObjectStrings(src: JSONObject, dst: MutableMap<String, String>) {
+        val keys = src.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = src.optString(k)
+            if (k.isNotBlank() && v.isNotBlank()) {
+                dst[k] = v
+            }
+        }
     }
 
     suspend fun pingBridge(baseUrl: String): Result<String> = withContext(Dispatchers.IO) {

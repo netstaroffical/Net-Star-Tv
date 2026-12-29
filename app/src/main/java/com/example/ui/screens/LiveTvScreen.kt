@@ -63,6 +63,7 @@ import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
+import com.example.data.model.StreamHeaderUtils
 import com.example.data.seed.SeedCatalog
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.FormatBadge
@@ -287,7 +288,10 @@ fun LiveTvScreen(
                                 isLive = true,
                                 artworkRes = R.drawable.img_live_broadcast_1798489310968,
                                 artworkUrl = channel.logoUrl,
-                                mediaType = MediaType.LIVE_TV
+                                mediaType = MediaType.LIVE_TV,
+                                headers = StreamHeaderUtils.decodeHeaders(channel.headersJson),
+                                drmLicenseType = channel.drmLicenseType,
+                                drmLicenseKey = channel.drmLicenseKey
                             )
                         )
                     },

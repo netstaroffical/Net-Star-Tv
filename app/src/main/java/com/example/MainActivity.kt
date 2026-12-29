@@ -181,6 +181,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val webBridgeUrl by viewModel.webBridgeUrl.collectAsStateWithLifecycle()
     val resolvedAddonStreams by viewModel.resolvedAddonStreams.collectAsStateWithLifecycle()
     val isResolvingStreams by viewModel.isResolvingStreams.collectAsStateWithLifecycle()
+    val resolvedSeriesDescription by viewModel.resolvedSeriesDescription.collectAsStateWithLifecycle()
+    val resolvedSeriesEpisodes by viewModel.resolvedSeriesEpisodes.collectAsStateWithLifecycle()
+    val isLoadingEpisodes by viewModel.isLoadingEpisodes.collectAsStateWithLifecycle()
+    val resolvingEpisodeId by viewModel.resolvingEpisodeId.collectAsStateWithLifecycle()
     val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -682,7 +686,12 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     resumePositionMs = cwEntry?.positionMs ?: 0L,
                                     resolvedAddonStreams = resolvedAddonStreams,
                                     isResolvingStreams = isResolvingStreams,
+                                    resolvedSeriesDescription = resolvedSeriesDescription,
+                                    resolvedSeriesEpisodes = resolvedSeriesEpisodes,
+                                    isLoadingEpisodes = isLoadingEpisodes,
+                                    resolvingEpisodeId = resolvingEpisodeId,
                                     onLoadAddonStreams = viewModel::loadStreamsForItem,
+                                    onPlayEpisode = viewModel::playEpisode,
                                     onBack = {
                                         viewModel.clearResolvedStreams()
                                         navController.popBackStack()
