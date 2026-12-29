@@ -72,7 +72,7 @@ fun KidsScreen(
     onOpenAccount: () -> Unit,
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleFavorite: (LiveChannelEntity) -> Unit,
-    onOpenDetail: (String) -> Unit
+    onItemClick: (MediaItem) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -177,7 +177,7 @@ fun KidsScreen(
                     items(kidsCatalogItems, key = { "kid_${it.id}" }) { item ->
                         MediaPosterCard(
                             item = item,
-                            onClick = { onOpenDetail(item.id) }
+                            onClick = { onItemClick(item) }
                         )
                     }
                 }

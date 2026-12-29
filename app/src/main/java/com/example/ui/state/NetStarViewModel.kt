@@ -18,6 +18,7 @@ import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
+import com.example.data.network.ExtensionManifestFetcher
 import com.example.data.network.MagnetParser
 import com.example.data.network.NetStarHttpClient
 import com.example.data.repository.NetStarRepository
@@ -203,6 +204,77 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearActivePlayer() {
         _activePlayerRequest.value = null
+    }
+
+    /**
+     * Smart Click Behavior:
+     * - Items with missing/blank description, non-series, and a direct stream URL (e.g. Castle TV)
+     *   launch directly into the video player without opening DetailScreen.
+     * - Items with description/metadata, series/episodes, or no direct stream URL open DetailScreen first.
+     */
+    fun handleMediaItemClick(item: MediaItem, onOpenDetail: (String) -> Unit) {
+        if (item.isDirectPlayCandidate) {
+            val primarySource = item.sources.first()
+            val rawUrl = primarySource.url.trim()
+            if (MagnetParser.isMagnetLink(rawUrl)) {
+                playDirectOrMagnet(rawUrl, item.title)
+            } else {
+                val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(rawUrl)
+                val format = StreamFormat.detect(normalizedUrl)
+                openPlayer(
+                    PlayerLaunchRequest(
+                        mediaId = item.id,
+                        title = item.title,
+                        subtitle = item.subtitle.ifBlank { "${item.catalogName} · ${primarySource.quality}" },
+                        streamUrl = normalizedUrl,
+                        format = format,
+                        isLive = false,
+                        artworkRes = item.backdropRes ?: item.posterRes,
+                        artworkUrl = item.backdropUrl ?: item.posterUrl,
+                        mediaType = item.type,
+                        subtitleUrl = primarySource.subtitleUrl,
+                        alternateSources = item.sources
+                    )
+                )
+            }
+        } else {
+            onOpenDetail(item.id)
+        }
+    }
+
+    /**
+     * Plays a Live TV channel directly. If the channel uses a deferred CNCVerse/Stremio
+     * stream marker (netstar-stream://), resolves the playable URL first then opens the player.
+     */
+    fun playLiveChannelRequest(request: PlayerLaunchRequest) {
+        if (ExtensionManifestFetcher.isResolveMarker(request.streamUrl)) {
+            viewModelScope.launch {
+                emitFeedback("Connecting to ${request.title}...")
+                repository.resolveLiveChannelStream(request.streamUrl)
+                    .onSuccess { source ->
+                        val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(source.url)
+                        openPlayer(
+                            request.copy(
+                                streamUrl = normalizedUrl,
+                                format = StreamFormat.detect(normalizedUrl),
+                                subtitleUrl = source.subtitleUrl,
+                                alternateSources = listOf(source)
+                            )
+                        )
+                    }
+                    .onFailure { err ->
+                        emitFeedback("Channel unavailable: ${err.message ?: "no stream found"}")
+                    }
+            }
+        } else {
+            val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(request.streamUrl)
+            openPlayer(
+                request.copy(
+                    streamUrl = normalizedUrl,
+                    format = StreamFormat.detect(normalizedUrl)
+                )
+            )
+        }
     }
 
     fun playDirectOrMagnet(rawUrl: String, title: String = "", saveToLibrary: Boolean = true): Boolean {

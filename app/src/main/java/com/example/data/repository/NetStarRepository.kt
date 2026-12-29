@@ -127,8 +127,15 @@ class NetStarRepository(context: Context) {
                         ).onSuccess { sync ->
                             dao.upsertExtension(sync.extension)
                             if (sync.liveChannels.isNotEmpty()) {
-                                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
-                                dao.upsertLiveChannels(sync.liveChannels)
+                                val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
+                                    sync.liveChannels.map { it.copy(catalogName = "Others") }
+                                } else {
+                                    sync.liveChannels
+                                }
+                                targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
+                                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
+                                }
+                                dao.upsertLiveChannels(targetChannels)
                                 syncedPlaylists++
                             }
                             if (sync.catalogItems.isNotEmpty()) {
@@ -239,8 +246,15 @@ class NetStarRepository(context: Context) {
         return result.map { sync ->
             dao.upsertExtension(sync.extension)
             if (sync.liveChannels.isNotEmpty()) {
-                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
-                dao.upsertLiveChannels(sync.liveChannels)
+                val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
+                    sync.liveChannels.map { it.copy(catalogName = "Others") }
+                } else {
+                    sync.liveChannels
+                }
+                targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
+                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
+                }
+                dao.upsertLiveChannels(targetChannels)
             }
             if (sync.catalogItems.isNotEmpty()) {
                 dao.deleteAddonCatalogByProvider(sync.extension.name)
@@ -248,6 +262,10 @@ class NetStarRepository(context: Context) {
             }
             sync.message
         }
+    }
+
+    suspend fun resolveLiveChannelStream(streamUrl: String): Result<StreamSource> {
+        return fetcher.resolveSingleChannelStream(streamUrl)
     }
 
     suspend fun setExtensionEnabled(id: String, enabled: Boolean) {
@@ -301,6 +319,13 @@ class NetStarRepository(context: Context) {
             )
         } else emptyList()
 
+        val regionalTags = com.example.data.model.RegionalPriority.detectTags(
+            entity.title,
+            entity.subtitle,
+            entity.description,
+            entity.catalogName
+        )
+
         return MediaItem(
             id = entity.id,
             title = entity.title,
@@ -310,10 +335,10 @@ class NetStarRepository(context: Context) {
             year = entity.year.ifBlank { format.badge },
             rating = entity.rating.ifBlank { "EXT" },
             durationLabel = entity.catalogName.ifBlank { entity.providerName },
-            genres = listOfNotNull(
+            genres = (regionalTags + listOfNotNull(
                 entity.catalogName.takeIf { it.isNotBlank() },
                 entity.providerName.takeIf { it.isNotBlank() }
-            ).distinct(),
+            )).distinct(),
             qualityBadge = if (entity.streamUrl.isNotBlank()) format.badge else "ADDON",
             posterUrl = entity.posterUrl,
             backdropUrl = entity.backdropUrl ?: entity.posterUrl,

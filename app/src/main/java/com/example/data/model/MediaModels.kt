@@ -153,7 +153,62 @@ data class MediaItem(
     val addonBaseUrl: String? = null,
     val stremioType: String? = null,
     val stremioId: String? = null
-)
+) {
+    /**
+     * Smart Click Behavior:
+     * Direct-play items with no/blank description and a direct stream URL (e.g. Castle TV),
+     * while items with metadata/description or series/episodes open DetailScreen first.
+     */
+    val isDirectPlayCandidate: Boolean
+        get() {
+            val isSeries = type == MediaType.SERIES || type == MediaType.EPISODE
+            val hasDirectUrl = sources.firstOrNull()?.url?.trim()?.isNotEmpty() == true
+            return !isSeries && description.isBlank() && hasDirectUrl
+        }
+}
+
+object RegionalPriority {
+    private val tamilTokenRegex = Regex("""\b(tamil|tam|ta)\b|தமிழ்""", RegexOption.IGNORE_CASE)
+    private val malayalamTokenRegex = Regex("""\b(malayalam|mal|ml)\b|മലയാളം""", RegexOption.IGNORE_CASE)
+
+    fun isTamil(vararg fields: String?): Boolean =
+        fields.any { !it.isNullOrBlank() && tamilTokenRegex.containsMatchIn(it) }
+
+    fun isMalayalam(vararg fields: String?): Boolean =
+        fields.any { !it.isNullOrBlank() && malayalamTokenRegex.containsMatchIn(it) }
+
+    /**
+     * Lower score sorts FIRST:
+     * 0 = Tamil
+     * 1 = Malayalam
+     * 2 = Everything else
+     */
+    fun score(
+        title: String,
+        subtitle: String = "",
+        description: String = "",
+        catalogName: String = "",
+        genres: List<String> = emptyList()
+    ): Int {
+        val genreText = genres.joinToString(" ")
+        return when {
+            isTamil(title, subtitle, catalogName, genreText, description) -> 0
+            isMalayalam(title, subtitle, catalogName, genreText, description) -> 1
+            else -> 2
+        }
+    }
+
+    fun detectTags(vararg fields: String?): List<String> = buildList {
+        if (isTamil(*fields)) {
+            add("Tamil")
+            add("TA")
+        }
+        if (isMalayalam(*fields)) {
+            add("Malayalam")
+            add("ML")
+        }
+    }
+}
 
 data class PlayerLaunchRequest(
     val mediaId: String,

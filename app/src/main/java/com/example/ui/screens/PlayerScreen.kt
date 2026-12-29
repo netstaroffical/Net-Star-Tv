@@ -116,6 +116,7 @@ import com.example.data.model.StreamFormat
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
 import com.example.data.model.VideoQualityPreset
+import com.example.data.network.NetStarHttpClient
 import com.example.ui.components.AudioBoosterDialog
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.LivePulseBadge
@@ -224,9 +225,9 @@ fun PlayerScreen(
         if (activeEngine != VideoPlayerEngine.EXO_PLAYER) null
         else {
             val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent("NetStar/1.0 (Android; TV)")
-                .setConnectTimeoutMs(20_000)
-                .setReadTimeoutMs(25_000)
+                .setUserAgent(NetStarHttpClient.DEFAULT_USER_AGENT)
+                .setConnectTimeoutMs(30_000)
+                .setReadTimeoutMs(30_000)
                 .setAllowCrossProtocolRedirects(true)
             val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
                 .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
@@ -299,6 +300,7 @@ fun PlayerScreen(
                 "--live-caching=2000",
                 "--file-caching=1500",
                 "--http-reconnect",
+                "--http-user-agent=${NetStarHttpClient.DEFAULT_USER_AGENT}",
                 "--clock-jitter=0",
                 "--clock-synchro=0",
                 "--drop-late-frames",
@@ -310,6 +312,7 @@ fun PlayerScreen(
                 setHWDecoderEnabled(preferHardwareDecoder, false)
                 addOption(":network-caching=2500")
                 addOption(":http-reconnect")
+                addOption(":http-user-agent=${NetStarHttpClient.DEFAULT_USER_AGENT}")
             }
             mp.media = media
             media.release()
@@ -387,6 +390,7 @@ fun PlayerScreen(
                 setHWDecoderEnabled(preferHardwareDecoder, false)
                 addOption(":network-caching=3500")
                 addOption(":http-reconnect")
+                addOption(":http-user-agent=${NetStarHttpClient.DEFAULT_USER_AGENT}")
             }
             mp.media = media
             media.release()

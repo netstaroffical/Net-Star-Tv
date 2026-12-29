@@ -63,7 +63,7 @@ fun FavoritesScreen(
     favoriteCatalogItems: List<MediaItem>,
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleChannelFavorite: (LiveChannelEntity) -> Unit,
-    onOpenDetail: (String) -> Unit,
+    onItemClick: (MediaItem) -> Unit,
     onOpenSettings: () -> Unit,
     onGoToLiveTv: () -> Unit
 ) {
@@ -138,7 +138,7 @@ fun FavoritesScreen(
                         items(favoriteCatalogItems, key = { "fav_${it.id}" }) { item ->
                             MediaPosterCard(
                                 item = item,
-                                onClick = { onOpenDetail(item.id) }
+                                onClick = { onItemClick(item) }
                             )
                         }
                     }

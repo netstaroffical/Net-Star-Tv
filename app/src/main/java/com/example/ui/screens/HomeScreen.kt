@@ -72,6 +72,7 @@ import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaItem
 import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
+import com.example.data.model.RegionalPriority
 import com.example.data.model.StreamFormat
 import com.example.ui.components.ContinueWatchingCard
 import com.example.ui.components.FormatBadge
@@ -97,7 +98,7 @@ fun HomeScreen(
     catalogItems: List<MediaItem>,
     onSearchQueryChange: (String) -> Unit,
     onFilterChange: (String) -> Unit,
-    onOpenDetail: (String) -> Unit,
+    onItemClick: (MediaItem) -> Unit,
     onPlayRequest: (PlayerLaunchRequest) -> Unit,
     onRemoveContinueWatching: (ContinueWatchingEntity) -> Unit,
     onClearContinueWatching: () -> Unit,
@@ -119,18 +120,51 @@ fun HomeScreen(
     // Home focuses FULL and FULL on Movies & Series catalogs!
     val moviesAndSeriesItems = remember(catalogItems, query) {
         val base = catalogItems.filter { it.type != MediaType.LIVE_TV }
-        if (query.isEmpty()) base
+        val matched = if (query.isEmpty()) base
         else base.filter {
             it.title.lowercase().contains(query) ||
+                it.subtitle.lowercase().contains(query) ||
                 it.catalogName.lowercase().contains(query) ||
-                it.providerName.lowercase().contains(query)
+                it.providerName.lowercase().contains(query) ||
+                it.genres.any { g -> g.lowercase().contains(query) }
+        }
+        matched.sortedBy {
+            RegionalPriority.score(
+                title = it.title,
+                subtitle = it.subtitle,
+                description = it.description,
+                catalogName = it.catalogName,
+                genres = it.genres
+            )
         }
     }
 
     val filteredByTopChip = remember(moviesAndSeriesItems, uiState.selectedHomeFilter) {
         when (uiState.selectedHomeFilter) {
+            "Tamil" -> moviesAndSeriesItems.filter {
+                RegionalPriority.isTamil(
+                    it.title,
+                    it.subtitle,
+                    it.description,
+                    it.catalogName,
+                    it.genres.joinToString(" ")
+                )
+            }
+            "Malayalam" -> moviesAndSeriesItems.filter {
+                RegionalPriority.isMalayalam(
+                    it.title,
+                    it.subtitle,
+                    it.description,
+                    it.catalogName,
+                    it.genres.joinToString(" ")
+                )
+            }
             "Movies" -> moviesAndSeriesItems.filter {
-                it.type == MediaType.MOVIE || it.catalogName.contains("movie", true) || it.type == MediaType.TORRENT || it.type == MediaType.WEB_STREAM
+                it.type == MediaType.MOVIE ||
+                    it.type == MediaType.TORRENT ||
+                    it.type == MediaType.WEB_STREAM ||
+                    it.catalogName.contains("movie", true) ||
+                    (it.type != MediaType.SERIES && it.type != MediaType.EPISODE && !it.catalogName.contains("series", true))
             }
             "Series" -> moviesAndSeriesItems.filter {
                 it.type == MediaType.SERIES || it.type == MediaType.EPISODE || it.catalogName.contains("series", true)
@@ -141,12 +175,36 @@ fun HomeScreen(
     }
 
     val catalogGroups = remember(filteredByTopChip) {
-        filteredByTopChip.groupBy { it.catalogName.ifBlank { "Movies" } }
+        filteredByTopChip
+            .groupBy { it.catalogName.ifBlank { "Movies" } }
+            .entries
+            .map { (name, items) ->
+                name to items.sortedBy {
+                    RegionalPriority.score(
+                        title = it.title,
+                        subtitle = it.subtitle,
+                        description = it.description,
+                        catalogName = it.catalogName,
+                        genres = it.genres
+                    )
+                }
+            }
+            .sortedBy { (_, items) ->
+                items.minOfOrNull {
+                    RegionalPriority.score(
+                        title = it.title,
+                        subtitle = it.subtitle,
+                        description = it.description,
+                        catalogName = it.catalogName,
+                        genres = it.genres
+                    )
+                } ?: 2
+            }
     }
 
     val availableFilters = remember(moviesAndSeriesItems) {
         val dynamicCats = moviesAndSeriesItems.map { it.catalogName.ifBlank { "Movies" } }.distinct()
-        (listOf("All", "Movies", "Series") + dynamicCats).distinct()
+        (listOf("All", "Tamil", "Malayalam", "Movies", "Series") + dynamicCats).distinct()
     }
 
     val movieCount = remember(moviesAndSeriesItems) {
@@ -501,7 +559,7 @@ fun HomeScreen(
                         items(items, key = { it.id }) { item ->
                             MediaPosterCard(
                                 item = item,
-                                onClick = { onOpenDetail(item.id) }
+                                onClick = { onItemClick(item) }
                             )
                         }
                     }

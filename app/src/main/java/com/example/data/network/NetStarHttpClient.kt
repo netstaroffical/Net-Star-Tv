@@ -3,6 +3,7 @@ package com.example.data.network
 import android.net.Uri
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -11,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object NetStarHttpClient {
+
+    const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Android) NetStar/1.0"
 
     @Volatile
     private var dohEnabled: Boolean = false
@@ -28,10 +31,27 @@ object NetStarHttpClient {
         val expiresAtMs: Long
     )
 
+    private val userAgentInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val requestWithHeaders = original.newBuilder()
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .apply {
+                if (original.header("Accept").isNullOrBlank()) {
+                    header("Accept", "*/*")
+                }
+            }
+            .build()
+        chain.proceed(requestWithHeaders)
+    }
+
     // Bootstrap client using system DNS strictly for resolving the DoH server itself
     private val bootstrapClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor(userAgentInterceptor)
         .build()
 
     private val dohDns = object : Dns {
@@ -61,10 +81,13 @@ object NetStarHttpClient {
 
     val sharedClient: OkHttpClient = OkHttpClient.Builder()
         .dns(dohDns)
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .addInterceptor(userAgentInterceptor)
         .build()
 
     fun configure(
@@ -110,7 +133,6 @@ object NetStarHttpClient {
                 val list = mutableListOf<InetAddress>()
                 for (i in 0 until answers.length()) {
                     val ans = answers.optJSONObject(i) ?: continue
-                    // DNS record type 1 = A (IPv4)
                     if (ans.optInt("type") == 1) {
                         val ip = ans.optString("data")
                         if (ip.isNotBlank()) {

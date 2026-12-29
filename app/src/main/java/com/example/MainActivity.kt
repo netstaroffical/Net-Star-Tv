@@ -485,8 +485,12 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 catalogItems = customDomainItems,
                                 onSearchQueryChange = viewModel::setSearchQuery,
                                 onFilterChange = viewModel::setHomeFilter,
-                                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
-                                onPlayRequest = { req -> viewModel.openPlayer(req) },
+                                onItemClick = { item ->
+                                    viewModel.handleMediaItemClick(item) { id ->
+                                        navController.navigate(Routes.detail(id))
+                                    }
+                                },
+                                onPlayRequest = { req -> viewModel.playLiveChannelRequest(req) },
                                 onRemoveContinueWatching = viewModel::removeContinueWatching,
                                 onClearContinueWatching = viewModel::clearAllContinueWatching,
                                 onSyncAll = { viewModel.syncAllEnabledSources(showFeedback = true) },
@@ -536,7 +540,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 channels = uiState.liveChannels,
                                 isSyncing = uiState.isSyncingExtension,
                                 onRefreshPlaylists = { viewModel.syncAllEnabledSources(showFeedback = true) },
-                                onPlayChannel = { req -> viewModel.openPlayer(req) },
+                                onPlayChannel = viewModel::playLiveChannelRequest,
                                 onToggleFavorite = viewModel::toggleLiveChannelFavorite,
                                 onDeleteChannel = viewModel::deleteLiveChannel,
                                 onImportM3uUrl = { url, name, catalogName ->
@@ -560,9 +564,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 isSyncing = uiState.isSyncingExtension,
                                 onRefresh = { viewModel.syncAllEnabledSources(showFeedback = true) },
                                 onOpenAccount = { showAccountDialog = true },
-                                onPlayChannel = { req -> viewModel.openPlayer(req) },
+                                onPlayChannel = viewModel::playLiveChannelRequest,
                                 onToggleFavorite = viewModel::toggleLiveChannelFavorite,
-                                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) }
+                                onItemClick = { item ->
+                                    viewModel.handleMediaItemClick(item) { id ->
+                                        navController.navigate(Routes.detail(id))
+                                    }
+                                }
                             )
                         }
 
@@ -570,9 +578,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             FavoritesScreen(
                                 favoriteChannels = favoriteChannels,
                                 favoriteCatalogItems = favoriteCatalogItems,
-                                onPlayChannel = { req -> viewModel.openPlayer(req) },
+                                onPlayChannel = viewModel::playLiveChannelRequest,
                                 onToggleChannelFavorite = viewModel::toggleLiveChannelFavorite,
-                                onOpenDetail = { id -> navController.navigate(Routes.detail(id)) },
+                                onItemClick = { item ->
+                                    viewModel.handleMediaItemClick(item) { id ->
+                                        navController.navigate(Routes.detail(id))
+                                    }
+                                },
                                 onOpenSettings = {
                                     navController.navigate(Routes.SETTINGS) {
                                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
