@@ -15,6 +15,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,6 +92,7 @@ import com.example.data.network.VpnLauncher
 import com.example.ui.components.AccountTopBarDialog
 import com.example.ui.components.MagnetBridgeDialog
 import com.example.ui.components.QuickPlayDialog
+import com.example.ui.components.VideoSplashScreen
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DownloadsScreen
@@ -190,6 +194,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickPlayDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var showVideoSplash by remember { mutableStateOf(true) }
 
     val isTelevision = remember(context) {
         val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -365,6 +370,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
             .background(ObsidianBlack)
     ) {
         val useRail = isTelevision || maxWidth >= 600.dp
+        val useTvSplash = isTelevision || maxWidth > maxHeight
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail && showNavigationChrome) {
@@ -758,6 +764,16 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                     }
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = showVideoSplash,
+            exit = fadeOut(animationSpec = tween(durationMillis = 420))
+        ) {
+            VideoSplashScreen(
+                videoResId = if (useTvSplash) R.raw.splash_tv else R.raw.splash_mobile,
+                onFinished = { showVideoSplash = false }
+            )
         }
     }
 }

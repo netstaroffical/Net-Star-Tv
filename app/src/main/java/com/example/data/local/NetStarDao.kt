@@ -72,6 +72,9 @@ interface NetStarDao {
     @Query("UPDATE extensions SET isEnabled = :enabled WHERE id = :id")
     suspend fun setExtensionEnabled(id: String, enabled: Boolean)
 
+    @Query("UPDATE extensions SET endpointUrl = :endpointUrl, statusMessage = 'Pending sync' WHERE id = :id AND endpointUrl != :endpointUrl")
+    suspend fun updateExtensionEndpoint(id: String, endpointUrl: String)
+
     @Query("DELETE FROM extensions WHERE id = :id")
     suspend fun deleteExtension(id: String)
 

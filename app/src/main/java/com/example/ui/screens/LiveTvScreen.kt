@@ -64,6 +64,7 @@ import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
 import com.example.data.model.StreamHeaderUtils
+import com.example.data.network.M3uParser
 import com.example.data.seed.SeedCatalog
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.FormatBadge
@@ -89,26 +90,53 @@ fun LiveTvScreen(
     var selectedCategory by remember { mutableStateOf("All") }
     var showImportDialog by remember { mutableStateOf(false) }
 
-    val categories = remember(channels) {
-        val extra = channels.map { it.catalogName }
-            .filter { it.isNotBlank() && it !in SeedCatalog.defaultLiveTvCategories }
-            .distinct()
-            .sorted()
-        listOf("All", "Favorites") + SeedCatalog.defaultLiveTvCategories + extra
+    val channelBuckets = remember(channels) {
+        channels.associate { ch ->
+            val cleanCat = M3uParser.cleanLabelOrNull(ch.catalogName)
+            val bucket = if (cleanCat != null && !cleanCat.equals("Others", ignoreCase = true)) {
+                cleanCat
+            } else {
+                val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
+                val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
+                M3uParser.resolveChannelCatalog(
+                    rawGroup = ch.category,
+                    sourceCatalogName = srcCatalog,
+                    addonOrPlaylistName = srcAddon
+                )
+            }
+            ch.id to bucket
+        }
     }
 
-    val filteredChannels = remember(channels, searchQuery, selectedCategory) {
+    val categories = remember(channels, channelBuckets) {
+        val core = listOf("Tamil", "Malayalam", "Kids")
+        val dynamic = channelBuckets.values
+            .filter { it.isNotBlank() && it !in core && !it.equals("Others", ignoreCase = true) }
+            .distinct()
+            .sorted()
+        val hasOthers = channelBuckets.values.any { it.equals("Others", ignoreCase = true) }
+        buildList {
+            add("All")
+            add("Favorites")
+            addAll(core)
+            addAll(dynamic)
+            if (hasOthers) add("Others")
+        }
+    }
+
+    val filteredChannels = remember(channels, channelBuckets, searchQuery, selectedCategory) {
         val q = searchQuery.trim().lowercase()
         channels.filter { ch ->
+            val bucket = channelBuckets[ch.id] ?: ch.catalogName
             val matchCat = when (selectedCategory) {
                 "All" -> true
                 "Favorites" -> ch.isFavorite
-                else -> ch.catalogName.equals(selectedCategory, ignoreCase = true)
+                else -> bucket.equals(selectedCategory, ignoreCase = true)
             }
             val matchQuery = q.isEmpty() ||
                 ch.name.lowercase().contains(q) ||
                 ch.category.lowercase().contains(q) ||
-                ch.catalogName.lowercase().contains(q) ||
+                bucket.lowercase().contains(q) ||
                 ch.sourcePlaylist.lowercase().contains(q)
             matchCat && matchQuery
         }
@@ -250,7 +278,7 @@ fun LiveTvScreen(
                     val count = when (category) {
                         "All" -> channels.size
                         "Favorites" -> channels.count { it.isFavorite }
-                        else -> channels.count { it.catalogName.equals(category, ignoreCase = true) }
+                        else -> channelBuckets.values.count { it.equals(category, ignoreCase = true) }
                     }
                     FilterChip(
                         selected = selectedCategory == category,
@@ -275,14 +303,16 @@ fun LiveTvScreen(
             }
         } else {
             items(filteredChannels, key = { it.id }) { channel ->
+                val bucketLabel = channelBuckets[channel.id] ?: channel.catalogName
                 LiveChannelRow(
                     channel = channel,
+                    bucketLabel = bucketLabel,
                     onPlay = {
                         onPlayChannel(
                             PlayerLaunchRequest(
                                 mediaId = channel.id,
                                 title = channel.name,
-                                subtitle = "LIVE · ${channel.catalogName} (${channel.quality})",
+                                subtitle = "LIVE · $bucketLabel (${channel.quality})",
                                 streamUrl = channel.streamUrl,
                                 format = StreamFormat.detect(channel.streamUrl),
                                 isLive = true,
@@ -307,6 +337,7 @@ fun LiveTvScreen(
 @Composable
 private fun LiveChannelRow(
     channel: LiveChannelEntity,
+    bucketLabel: String,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: (() -> Unit)?,
@@ -367,7 +398,7 @@ private fun LiveChannelRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     LivePulseBadge()
-                    FormatBadge(text = channel.catalogName)
+                    FormatBadge(text = bucketLabel)
                     FormatBadge(text = channel.quality)
                 }
             }

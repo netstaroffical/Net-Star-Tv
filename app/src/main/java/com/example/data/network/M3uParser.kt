@@ -8,14 +8,62 @@ object M3uParser {
 
     private val attrRegex = Regex("""([a-zA-Z0-9_-]+)="([^"]*)"""")
 
-    fun normalizeCatalogBucket(rawCategory: String, catalogName: String): String {
-        val combined = "$catalogName $rawCategory".lowercase()
-        return when {
-            combined.contains("tamil") || combined.contains("tam") -> "Tamil"
-            combined.contains("malayalam") || combined.contains("mal") -> "Malayalam"
-            combined.contains("kids") || combined.contains("cartoon") || combined.contains("animation") || combined.contains("children") -> "Kids"
-            else -> "Others"
+    /**
+     * Returns null if a category/group/catalog label is null, blank, "null", or "undefined".
+     */
+    fun cleanLabelOrNull(raw: String?): String? {
+        val trimmed = raw?.trim() ?: return null
+        return if (
+            trimmed.isEmpty() ||
+            trimmed.equals("null", ignoreCase = true) ||
+            trimmed.equals("undefined", ignoreCase = true)
+        ) null else trimmed
+    }
+
+    /**
+     * Resolves the Live TV grouping bucket for a channel:
+     * 1. Valid group/genre/category (normalizing Tamil/Malayalam/Kids; keeping any other valid name).
+     * 2. Source catalog name from manifest (e.g., "Jio Tv +").
+     * 3. Source addon/playlist name (e.g., "CNCVerse Bridge").
+     * 4. Only falls back to "Others" if ALL of the above are missing/blank/"null".
+     */
+    fun resolveChannelCatalog(
+        rawGroup: String?,
+        sourceCatalogName: String?,
+        addonOrPlaylistName: String?
+    ): String {
+        val cleanGroup = cleanLabelOrNull(rawGroup)
+        val cleanCatalog = cleanLabelOrNull(sourceCatalogName)
+        val cleanAddon = cleanLabelOrNull(addonOrPlaylistName)
+
+        if (cleanGroup != null) {
+            return normalizeKnownLanguageOrKeep(cleanGroup)
         }
+        if (cleanCatalog != null) {
+            return normalizeKnownLanguageOrKeep(cleanCatalog)
+        }
+        if (cleanAddon != null) {
+            return cleanAddon
+        }
+        return "Others"
+    }
+
+    private fun normalizeKnownLanguageOrKeep(label: String): String {
+        val lower = label.lowercase()
+        return when {
+            lower.contains("tamil") || lower.contains("tam") -> "Tamil"
+            lower.contains("malayalam") || lower.contains("mal") -> "Malayalam"
+            lower.contains("kids") || lower.contains("cartoon") || lower.contains("animation") || lower.contains("children") -> "Kids"
+            else -> label
+        }
+    }
+
+    fun normalizeCatalogBucket(rawCategory: String, catalogName: String): String {
+        return resolveChannelCatalog(
+            rawGroup = rawCategory,
+            sourceCatalogName = catalogName,
+            addonOrPlaylistName = null
+        )
     }
 
     fun parse(
@@ -33,7 +81,7 @@ object M3uParser {
         val channels = mutableListOf<LiveChannelEntity>()
         var currentName: String? = null
         var currentLogo: String? = null
-        var currentCategory = catalogName.ifBlank { "Others" }
+        var currentCategory: String? = null
         var currentCountry = "INTL"
         var currentId: String? = null
         var currentDrmType: String? = null
@@ -58,8 +106,7 @@ object M3uParser {
                         ?: trailingName.takeIf { it.isNotBlank() }
                         ?: "Live Channel ${channels.size + 1}"
                     currentLogo = attrs["tvg-logo"]?.takeIf { it.startsWith("http") }
-                    currentCategory = attrs["group-title"]?.takeIf { it.isNotBlank() }
-                        ?: catalogName.ifBlank { "Others" }
+                    currentCategory = cleanLabelOrNull(attrs["group-title"])
                     currentCountry = attrs["tvg-country"]?.takeIf { it.isNotBlank() }?.uppercase() ?: "INTL"
                     currentId = attrs["tvg-id"]?.takeIf { it.isNotBlank() }
                 }
@@ -123,9 +170,15 @@ object M3uParser {
                     val name = currentName ?: cleanStreamUrl.substringAfterLast('/').substringBefore('?').ifBlank {
                         "Stream ${channels.size + 1}"
                     }
-                    val resolvedCatalog = catalogName.ifBlank {
-                        normalizeCatalogBucket(currentCategory, sourcePlaylist)
-                    }
+                    val resolvedCatalog = resolveChannelCatalog(
+                        rawGroup = currentCategory,
+                        sourceCatalogName = catalogName,
+                        addonOrPlaylistName = sourcePlaylist
+                    )
+                    val categoryLabel = currentCategory
+                        ?: cleanLabelOrNull(catalogName)
+                        ?: cleanLabelOrNull(sourcePlaylist)
+                        ?: "Others"
                     val hasClearKey = ClearKeyUtils.isClearKeyDrm(currentDrmType, currentDrmKey)
                     val quality = detectQualityBadge(name, cleanStreamUrl, hasClearKey)
                     // Deterministic ID so refreshing playlists preserves favorites cleanly!
@@ -136,7 +189,7 @@ object M3uParser {
                         LiveChannelEntity(
                             id = stableId,
                             name = name,
-                            category = currentCategory,
+                            category = categoryLabel,
                             catalogName = resolvedCatalog,
                             streamUrl = cleanStreamUrl,
                             logoUrl = currentLogo,
@@ -151,7 +204,7 @@ object M3uParser {
                     )
                     currentName = null
                     currentLogo = null
-                    currentCategory = catalogName.ifBlank { "Others" }
+                    currentCategory = null
                     currentCountry = "INTL"
                     currentId = null
                     currentDrmType = null
@@ -171,10 +224,6 @@ object M3uParser {
         }
     }
 
-    /**
-     * Handles JioTV+/Kodi pipe-style URL headers:
-     * https://example.com/stream.mpd|User-Agent=Mozilla/5.0&Referer=https://example.com&Cookie=abc=1
-     */
     private fun splitPipeHeaders(rawLine: String): Pair<String, Map<String, String>> {
         val pipeIdx = rawLine.indexOf('|')
         if (pipeIdx <= 0) return rawLine to emptyMap()

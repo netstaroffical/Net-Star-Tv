@@ -128,7 +128,7 @@ class ExtensionManifestFetcher {
                                     M3uParser.parse(
                                         rawContent = body,
                                         sourcePlaylist = bridgeName,
-                                        catalogName = "Others",
+                                        catalogName = catalogName?.takeIf { it.isNotBlank() } ?: bridgeName,
                                         favoriteIds = favoriteChannelIds
                                     )
                                 )
@@ -270,7 +270,8 @@ class ExtensionManifestFetcher {
                     addonBaseUrl = addonBaseUrl,
                     defaultType = "tv",
                     favoriteChannelIds = favoriteChannelIds,
-                    onlyLiveEntries = false
+                    onlyLiveEntries = false,
+                    catalogLabel = overrideCatalogName
                 )
             )
         }
@@ -291,7 +292,8 @@ class ExtensionManifestFetcher {
                         addonBaseUrl = addonBaseUrl,
                         defaultType = "tv",
                         favoriteChannelIds = favoriteChannelIds,
-                        onlyLiveEntries = true
+                        onlyLiveEntries = true,
+                        catalogLabel = overrideCatalogName
                     )
                 )
             }
@@ -384,12 +386,14 @@ class ExtensionManifestFetcher {
                                 addonBaseUrl = addonBaseUrl,
                                 defaultType = catType,
                                 favoriteChannelIds = favoriteChannelIds,
-                                onlyLiveEntries = false
+                                onlyLiveEntries = false,
+                                catalogLabel = catNameRaw,
+                                addonName = name
                             )
                             bridgeLiveChannels.addAll(liveParsed)
                             Log.d(
                                 TAG,
-                                "Catalog '$catNameRaw' (type=$catType, id=$catId) routed ${liveParsed.size} Live TV channels → Others"
+                                "Catalog '$catNameRaw' (type=$catType, id=$catId) routed ${liveParsed.size} Live TV channels → $catNameRaw"
                             )
                         } else {
                             val parsedMedia = parseMetaArray(
@@ -405,15 +409,17 @@ class ExtensionManifestFetcher {
                             if (routeLiveToOthers) {
                                 val nestedLive = extractLiveChannelsFromJson(
                                     array = metas,
-                                    sourceName = name,
+                                    sourceName = "$name · $catNameRaw",
                                     addonBaseUrl = addonBaseUrl,
                                     defaultType = catType,
                                     favoriteChannelIds = favoriteChannelIds,
-                                    onlyLiveEntries = true
+                                    onlyLiveEntries = true,
+                                    catalogLabel = catNameRaw,
+                                    addonName = name
                                 )
                                 if (nestedLive.isNotEmpty()) {
                                     bridgeLiveChannels.addAll(nestedLive)
-                                    Log.d(TAG, "Extracted ${nestedLive.size} nested Live TV channels from '$catNameRaw' → Others")
+                                    Log.d(TAG, "Extracted ${nestedLive.size} nested Live TV channels from '$catNameRaw'")
                                 }
                             }
                             Log.d(
@@ -494,9 +500,18 @@ class ExtensionManifestFetcher {
         addonBaseUrl: String,
         defaultType: String,
         favoriteChannelIds: Set<String>,
-        onlyLiveEntries: Boolean = false
+        onlyLiveEntries: Boolean = false,
+        catalogLabel: String? = null,
+        addonName: String? = null
     ): List<LiveChannelEntity> {
         val out = mutableListOf<LiveChannelEntity>()
+        val resolvedAddonName = M3uParser.cleanLabelOrNull(addonName)
+            ?: M3uParser.cleanLabelOrNull(sourceName.substringBefore("·").trim())
+        val resolvedSourceCatalog = M3uParser.cleanLabelOrNull(catalogLabel)
+            ?: M3uParser.cleanLabelOrNull(
+                if (sourceName.contains("·")) sourceName.substringAfter("·").trim() else null
+            )
+
         for (i in 0 until minOf(array.length(), 250)) {
             val obj = array.optJSONObject(i) ?: continue
             val type = obj.optString("type").ifBlank { defaultType }.lowercase()
@@ -533,7 +548,26 @@ class ExtensionManifestFetcher {
             val logo = obj.optString("logo")
                 .ifBlank { obj.optString("poster") }
                 .takeIf { it.startsWith("http") }
-            val stableKey = "$sourceName|others|$chName|${stremioId ?: finalStreamUrl}"
+
+            // Check category / group / genre (first item if JSON array), rejecting empty/blank/"null"
+            val rawGenre = obj.optJSONArray("genres")?.optString(0)?.takeIf { M3uParser.cleanLabelOrNull(it) != null }
+                ?: obj.optString("genre")
+            val rawGroup = M3uParser.cleanLabelOrNull(obj.optString("category"))
+                ?: M3uParser.cleanLabelOrNull(obj.optString("group"))
+                ?: M3uParser.cleanLabelOrNull(obj.optString("group-title"))
+                ?: M3uParser.cleanLabelOrNull(rawGenre)
+
+            val resolvedBucket = M3uParser.resolveChannelCatalog(
+                rawGroup = rawGroup,
+                sourceCatalogName = resolvedSourceCatalog,
+                addonOrPlaylistName = resolvedAddonName
+            )
+            val displayCategory = rawGroup
+                ?: resolvedSourceCatalog
+                ?: resolvedAddonName
+                ?: "Others"
+
+            val stableKey = "$sourceName|$resolvedBucket|$chName|${stremioId ?: finalStreamUrl}"
             val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
 
             val qualityLabel = if (isResolveMarker(finalStreamUrl)) "LIVE"
@@ -546,10 +580,8 @@ class ExtensionManifestFetcher {
                 LiveChannelEntity(
                     id = stableId,
                     name = chName,
-                    category = obj.optString("category").ifBlank {
-                        if (sourceName.contains("·")) sourceName.substringAfter("·").trim() else "Bridge"
-                    },
-                    catalogName = "Others",
+                    category = displayCategory,
+                    catalogName = resolvedBucket,
                     streamUrl = finalStreamUrl,
                     logoUrl = logo,
                     quality = finalQuality,

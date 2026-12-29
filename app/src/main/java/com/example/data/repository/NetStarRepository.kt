@@ -57,6 +57,31 @@ class NetStarRepository(context: Context) {
                 dao.upsertExtension(ext)
             }
         }
+        // Keep existing installs synced with the configured default AIOMetadata instance
+        dao.updateExtensionEndpoint(
+            id = "ext_db_aiometadata",
+            endpointUrl = SeedCatalog.MOVIE_DB_AIOMETADATA_URL
+        )
+    }
+
+    private fun normalizeBridgeChannels(
+        channels: List<LiveChannelEntity>,
+        addonName: String
+    ): List<LiveChannelEntity> = channels.map { ch ->
+        val cleanCatalog = M3uParser.cleanLabelOrNull(ch.catalogName)
+        if (cleanCatalog == null || cleanCatalog.equals("Others", ignoreCase = true)) {
+            val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "")
+                .trim()
+                .ifBlank { null }
+            val fallback = M3uParser.resolveChannelCatalog(
+                rawGroup = ch.category,
+                sourceCatalogName = srcCatalog,
+                addonOrPlaylistName = addonName
+            )
+            ch.copy(catalogName = fallback)
+        } else {
+            ch
+        }
     }
 
     /**
@@ -92,8 +117,11 @@ class NetStarRepository(context: Context) {
                         ).onSuccess { sync ->
                             dao.upsertExtension(sync.extension)
                             if (sync.liveChannels.isNotEmpty()) {
-                                dao.deleteNonFavoriteChannelsByPlaylist(sync.extension.name)
-                                dao.upsertLiveChannels(sync.liveChannels.map { it.copy(catalogName = "Others") })
+                                val normalized = normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
+                                normalized.map { it.sourcePlaylist }.distinct().forEach { pl ->
+                                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
+                                }
+                                dao.upsertLiveChannels(normalized)
                                 syncedPlaylists++
                             }
                             if (sync.catalogItems.isNotEmpty()) {
@@ -131,7 +159,7 @@ class NetStarRepository(context: Context) {
                             dao.upsertExtension(sync.extension)
                             if (sync.liveChannels.isNotEmpty()) {
                                 val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
-                                    sync.liveChannels.map { it.copy(catalogName = "Others") }
+                                    normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                                 } else {
                                     sync.liveChannels
                                 }
@@ -263,7 +291,7 @@ class NetStarRepository(context: Context) {
             dao.upsertExtension(sync.extension)
             if (sync.liveChannels.isNotEmpty()) {
                 val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
-                    sync.liveChannels.map { it.copy(catalogName = "Others") }
+                    normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                 } else {
                     sync.liveChannels
                 }

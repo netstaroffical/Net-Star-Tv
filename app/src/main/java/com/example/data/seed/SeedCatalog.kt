@@ -5,7 +5,7 @@ import com.example.data.model.ExtensionType
 
 object SeedCatalog {
 
-    const val MOVIE_DB_AIOMETADATA_URL = "https://aiometadata.elfhosted.com/manifest.json"
+    const val MOVIE_DB_AIOMETADATA_URL = "https://aiometadata.elfhosted.com/stremio/b1551407-c99b-448a-928a-0537983a7613/manifest.json"
     const val DEFAULT_BRIDGE_CNCVERSE_URL = "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"
     const val M3U_TAMIL_URL = "https://iptv-org.github.io/iptv/languages/tam.m3u"
     const val M3U_MALAYALAM_URL = "https://iptv-org.github.io/iptv/languages/mal.m3u"

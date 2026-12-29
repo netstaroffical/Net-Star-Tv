@@ -4,11 +4,14 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -77,16 +80,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,6 +141,8 @@ import com.example.ui.components.VideoQualityDialog
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ObsidianBlack
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
@@ -141,6 +151,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 private const val MAX_AUTO_RETRIES = 5
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun PlayerScreen(
     request: PlayerLaunchRequest,
@@ -216,6 +227,28 @@ fun PlayerScreen(
 
     var playbackSpeed by remember { mutableFloatStateOf(defaultSpeed) }
     var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
+    var pinchZoomScale by remember { mutableFloatStateOf(1.0f) }
+    var gestureOverlayText by remember { mutableStateOf<String?>(null) }
+    var gestureOverlayToken by remember { mutableIntStateOf(0) }
+    var containerWidthPx by remember { mutableFloatStateOf(1f) }
+    var containerHeightPx by remember { mutableFloatStateOf(1f) }
+
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    fun showGestureBadge(label: String) {
+        gestureOverlayText = label
+        gestureOverlayToken++
+    }
+
+    LaunchedEffect(gestureOverlayToken) {
+        if (gestureOverlayText != null) {
+            delay(1_400L)
+            gestureOverlayText = null
+        }
+    }
+
     var qualityPreset by remember { mutableStateOf(VideoQualityPreset.AUTO) }
     var audioBoostPercent by remember { mutableIntStateOf(defaultAudioBoostPercent.coerceIn(100, 200)) }
     var isLandscape by remember { mutableStateOf(false) }
@@ -624,7 +657,17 @@ fun PlayerScreen(
     if (showFitDialog) {
         ScreenFitDialog(
             selectedMode = aspectMode,
-            onSelectMode = { aspectMode = it },
+            onSelectMode = { mode ->
+                aspectMode = mode
+                pinchZoomScale = 1.0f
+                showGestureBadge(
+                    when (mode) {
+                        AspectRatioMode.FIT -> "Fit to Screen"
+                        AspectRatioMode.ZOOM, AspectRatioMode.FILL -> "Zoomed to Fill"
+                        else -> mode.label
+                    }
+                )
+            },
             onDismiss = { showFitDialog = false }
         )
     }
@@ -729,11 +772,68 @@ fun PlayerScreen(
         )
     }
 
+    // Pinch-to-zoom ScaleGestureDetector & non-interfering swipe/tap tracking
+    val scaleDetector = remember(context) {
+        ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val prevScale = pinchZoomScale
+                    val next = (prevScale * detector.scaleFactor).coerceIn(1.0f, 2.0f)
+                    pinchZoomScale = next
+                    if (next > 1.08f) {
+                        if (aspectMode != AspectRatioMode.ZOOM) {
+                            aspectMode = AspectRatioMode.ZOOM
+                            showGestureBadge("Zoomed to Fill")
+                        } else {
+                            showGestureBadge("Zoom ${(next * 100).roundToInt()}%")
+                        }
+                    } else if (detector.scaleFactor < 1.0f && aspectMode != AspectRatioMode.FIT) {
+                        aspectMode = AspectRatioMode.FIT
+                        pinchZoomScale = 1.0f
+                        showGestureBadge("Fit to Screen")
+                    }
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    if (pinchZoomScale < 1.08f) {
+                        pinchZoomScale = 1.0f
+                        if (aspectMode != AspectRatioMode.FIT) {
+                            aspectMode = AspectRatioMode.FIT
+                            showGestureBadge("Fit to Screen")
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    val touchState = remember {
+        object {
+            var downX = 0f
+            var downY = 0f
+            var downTime = 0L
+            var multiTouchSeen = false
+            var gestureMode = 0 // 0=none, 1=brightness, 2=volume, 3=seek
+            var startBrightness = 0.5f
+            var startVolume = 0
+            var maxVolume = 15
+            var startPosMs = 0L
+            var pendingSeekMs = 0L
+        }
+    }
+
     // Root Video Surface + Controls
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
+            .onSizeChanged { size ->
+                containerWidthPx = size.width.toFloat().coerceAtLeast(1f)
+                containerHeightPx = size.height.toFloat().coerceAtLeast(1f)
+            }
             .focusRequester(playerFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -780,14 +880,8 @@ fun PlayerScreen(
                     else -> false
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                controlsVisible = !controlsVisible
-            }
     ) {
-        // Video Rendering Surface (ExoPlayer or LibVLC)
+        // Video Rendering Surface (ExoPlayer or LibVLC) with smooth pinch scaling
         if (exoPlayer != null) {
             AndroidView(
                 factory = { ctx ->
@@ -811,7 +905,12 @@ fun PlayerScreen(
                             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = pinchZoomScale,
+                        scaleY = pinchZoomScale
+                    )
             )
         } else if (libVlcHolder != null) {
             AndroidView(
@@ -829,8 +928,127 @@ fun PlayerScreen(
                         }
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = pinchZoomScale,
+                        scaleY = pinchZoomScale
+                    )
             )
+        }
+
+        // Dedicated Gesture Surface (above video surface, below overlay controls buttons):
+        // Handles two-finger pinch-to-zoom, brightness/volume vertical swipe, horizontal seek, and single-tap toggle.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInteropFilter { event ->
+                    scaleDetector.onTouchEvent(event)
+                    if (event.pointerCount >= 2 || scaleDetector.isInProgress) {
+                        touchState.multiTouchSeen = true
+                        touchState.gestureMode = 0
+                        return@pointerInteropFilter true
+                    }
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            touchState.downX = event.x
+                            touchState.downY = event.y
+                            touchState.downTime = event.eventTime
+                            touchState.multiTouchSeen = false
+                            touchState.gestureMode = 0
+                            val curBright = activity?.window?.attributes?.screenBrightness ?: -1f
+                            touchState.startBrightness = if (curBright in 0f..1f) curBright else 0.5f
+                            touchState.maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                            touchState.startVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                            touchState.startPosMs = getCurrentPosition()
+                            touchState.pendingSeekMs = touchState.startPosMs
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (touchState.multiTouchSeen || controlsLocked) return@pointerInteropFilter true
+                            val dx = event.x - touchState.downX
+                            val dy = event.y - touchState.downY
+                            if (touchState.gestureMode == 0) {
+                                if (abs(dy) > 32f && abs(dy) > abs(dx) * 1.25f) {
+                                    touchState.gestureMode = if (touchState.downX < containerWidthPx / 2f) 1 else 2
+                                } else if (!request.isLive && abs(dx) > 40f && abs(dx) > abs(dy) * 1.5f) {
+                                    touchState.gestureMode = 3
+                                }
+                            }
+                            when (touchState.gestureMode) {
+                                1 -> {
+                                    // Vertical swipe on left half -> Brightness
+                                    val delta = -dy / containerHeightPx
+                                    val target = (touchState.startBrightness + delta * 1.2f).coerceIn(0.05f, 1.0f)
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = target
+                                        win.attributes = lp
+                                    }
+                                    showGestureBadge("Brightness ${(target * 100).roundToInt()}%")
+                                }
+                                2 -> {
+                                    // Vertical swipe on right half -> Volume
+                                    val delta = -dy / containerHeightPx
+                                    val targetVol = (touchState.startVolume + delta * touchState.maxVolume * 1.2f)
+                                        .roundToInt()
+                                        .coerceIn(0, touchState.maxVolume)
+                                    audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    val pct = ((targetVol.toFloat() / touchState.maxVolume.toFloat()) * 100).roundToInt()
+                                    showGestureBadge("Volume $pct%")
+                                }
+                                3 -> {
+                                    // Horizontal swipe -> Seek (for non-live content)
+                                    if (!request.isLive && durationMs > 0L) {
+                                        val deltaMs = ((dx / containerWidthPx) * 90_000f).toLong()
+                                        touchState.pendingSeekMs = (touchState.startPosMs + deltaMs).coerceIn(0L, durationMs)
+                                        val deltaSec = deltaMs / 1000L
+                                        val sign = if (deltaSec >= 0) "+" else ""
+                                        showGestureBadge("${sign}${deltaSec}s · ${formatDurationMs(touchState.pendingSeekMs)}")
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            val elapsed = event.eventTime - touchState.downTime
+                            val moved = abs(event.x - touchState.downX) + abs(event.y - touchState.downY)
+                            if (touchState.gestureMode == 3 && !request.isLive && !touchState.multiTouchSeen) {
+                                seekToMs(touchState.pendingSeekMs)
+                            } else if (!touchState.multiTouchSeen && touchState.gestureMode == 0 && elapsed < 320L && moved < 28f) {
+                                controlsVisible = !controlsVisible
+                            }
+                            touchState.gestureMode = 0
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            touchState.gestureMode = 0
+                            true
+                        }
+                        else -> true
+                    }
+                }
+        )
+
+        // Centered Overlay Badge for Pinch-to-Zoom ("Zoomed to Fill" / "Fit to Screen"), Brightness, Volume & Seek
+        AnimatedVisibility(
+            visible = gestureOverlayText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ObsidianBlack.copy(alpha = 0.82f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+            ) {
+                Text(
+                    text = gestureOverlayText.orEmpty(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
         }
 
         // Buffering / Low-Network Auto-Retry Indicator
