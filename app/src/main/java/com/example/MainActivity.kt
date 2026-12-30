@@ -93,6 +93,7 @@ import com.example.data.network.VpnLauncher
 import com.example.ui.components.AccountTopBarDialog
 import com.example.ui.components.MagnetBridgeDialog
 import com.example.ui.components.QuickPlayDialog
+import com.example.ui.components.StaticLogoSplashScreen
 import com.example.ui.components.VideoSplashScreen
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.DetailScreen
@@ -208,6 +209,12 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val exhaustedRows by viewModel.exhaustedRows.collectAsStateWithLifecycle()
     val liveTvSearchQuery by viewModel.liveTvSearchQuery.collectAsStateWithLifecycle()
     val liveTvSelectedCategory by viewModel.liveTvSelectedCategory.collectAsStateWithLifecycle()
+    val pendingFocusRestore by viewModel.pendingFocusRestore.collectAsStateWithLifecycle()
+
+    // Initialize Home catalogs immediately in the background without blocking behind the splash screen
+    LaunchedEffect(Unit) {
+        viewModel.startInitialSyncIfNeeded()
+    }
 
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val liveTvListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -570,6 +577,14 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 loadingMoreRows = loadingMoreRows,
                                 exhaustedRows = exhaustedRows,
                                 onLoadMoreRow = viewModel::loadMoreForRow,
+                                restoreFocusItemId = pendingFocusRestore?.takeIf { it.route == Routes.HOME }?.itemId,
+                                restoreFocusRowKey = pendingFocusRestore?.takeIf { it.route == Routes.HOME }?.rowKey,
+                                onRememberFocusedCard = { itemId, rowKey ->
+                                    viewModel.saveFocusedTarget(Routes.HOME, itemId, rowKey)
+                                },
+                                onFocusRestored = { itemId ->
+                                    viewModel.consumeFocusRestore(Routes.HOME, itemId)
+                                },
                                 listState = homeListState
                             )
                         }
@@ -597,6 +612,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onImportM3uRaw = { raw, name, catalogName ->
                                     viewModel.importRawM3u(raw, name, catalogName)
                                 },
+                                restoreFocusChannelId = pendingFocusRestore?.takeIf { it.route == Routes.LIVE_TV }?.itemId,
+                                onRememberFocusedChannel = { channelId, category ->
+                                    viewModel.saveFocusedTarget(Routes.LIVE_TV, channelId, category)
+                                },
+                                onFocusRestored = { channelId ->
+                                    viewModel.consumeFocusRestore(Routes.LIVE_TV, channelId)
+                                },
                                 listState = liveTvListState
                             )
                         }
@@ -614,6 +636,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.handleMediaItemClick(item) { id ->
                                         navController.navigate(Routes.detail(id))
                                     }
+                                },
+                                restoreFocusItemId = pendingFocusRestore?.takeIf { it.route == Routes.KIDS }?.itemId,
+                                onRememberFocused = { itemId, rowKey ->
+                                    viewModel.saveFocusedTarget(Routes.KIDS, itemId, rowKey)
+                                },
+                                onFocusRestored = { itemId ->
+                                    viewModel.consumeFocusRestore(Routes.KIDS, itemId)
                                 },
                                 listState = kidsListState
                             )
@@ -643,6 +672,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         launchSingleTop = true
                                         restoreState = true
                                     }
+                                },
+                                restoreFocusItemId = pendingFocusRestore?.takeIf { it.route == Routes.FAVORITES }?.itemId,
+                                onRememberFocused = { itemId, rowKey ->
+                                    viewModel.saveFocusedTarget(Routes.FAVORITES, itemId, rowKey)
+                                },
+                                onFocusRestored = { itemId ->
+                                    viewModel.consumeFocusRestore(Routes.FAVORITES, itemId)
                                 },
                                 listState = favoritesListState
                             )
@@ -793,7 +829,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         viewModel.savePlaybackProgress(req, pos, dur)
                                     },
                                     onSwitchEpisode = viewModel::switchPlayerEpisode,
+                                    liveChannels = uiState.liveChannels,
+                                    onToggleLiveChannelFavorite = viewModel::toggleLiveChannelFavorite,
+                                    onDeleteLiveChannel = viewModel::deleteLiveChannel,
+                                    onUndoDeleteLiveChannel = viewModel::restoreLiveChannel,
+                                    onResolveLiveChannel = viewModel::resolveLiveChannelForPlayer,
                                     onBack = {
+                                        viewModel.triggerFocusRestoreOnPlayerExit()
                                         navController.popBackStack(Routes.PLAYER, inclusive = true)
                                         viewModel.clearActivePlayer()
                                     }
@@ -807,15 +849,19 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
 
         AnimatedVisibility(
             visible = showVideoSplash,
-            exit = fadeOut(animationSpec = tween(durationMillis = 420))
+            exit = fadeOut(animationSpec = tween(durationMillis = 320))
         ) {
-            VideoSplashScreen(
-                videoResId = if (useTvSplash) R.raw.splash_tv else R.raw.splash_mobile,
-                onFinished = {
-                    showVideoSplash = false
-                    viewModel.startInitialSyncIfNeeded()
-                }
-            )
+            if (useTvSplash) {
+                StaticLogoSplashScreen(
+                    durationMs = 1_100L,
+                    onFinished = { showVideoSplash = false }
+                )
+            } else {
+                VideoSplashScreen(
+                    videoResId = R.raw.splash_mobile,
+                    onFinished = { showVideoSplash = false }
+                )
+            }
         }
     }
 }

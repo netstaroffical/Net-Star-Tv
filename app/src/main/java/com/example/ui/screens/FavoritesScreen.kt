@@ -34,14 +34,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaItem
@@ -70,10 +74,36 @@ fun FavoritesScreen(
     onItemClick: (MediaItem) -> Unit,
     onOpenSettings: () -> Unit,
     onGoToLiveTv: () -> Unit,
+    restoreFocusItemId: String? = null,
+    onRememberFocused: (itemId: String, rowKey: String) -> Unit = { _, _ -> },
+    onFocusRestored: (itemId: String) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     val isEmpty = remember(favoriteChannels, favoriteCatalogItems) {
         favoriteChannels.isEmpty() && favoriteCatalogItems.isEmpty()
+    }
+    val restoreFocusRequester = remember { FocusRequester() }
+    val mediaRowState = rememberLazyListState()
+
+    LaunchedEffect(restoreFocusItemId, favoriteChannels, favoriteCatalogItems) {
+        val targetId = restoreFocusItemId ?: return@LaunchedEffect
+        val mediaIdx = favoriteCatalogItems.indexOfFirst { it.id == targetId }
+        val chIdx = favoriteChannels.indexOfFirst { it.id == targetId }
+        if (mediaIdx >= 0) {
+            runCatching { listState.scrollToItem(1) }
+            runCatching { mediaRowState.scrollToItem(mediaIdx) }
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(targetId)
+        } else if (chIdx >= 0) {
+            val offset = (if (favoriteCatalogItems.isNotEmpty()) 2 else 0) + 2
+            runCatching { listState.scrollToItem(offset + chIdx) }
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(targetId)
+        } else if (!isEmpty) {
+            onFocusRestored(targetId)
+        }
     }
 
     LazyColumn(
@@ -140,13 +170,18 @@ fun FavoritesScreen(
                 }
                 item(key = "fav_media_rail") {
                     LazyRow(
+                        state = mediaRowState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(favoriteCatalogItems, key = { "fav_${it.id}" }) { item ->
                             MediaPosterCard(
                                 item = item,
-                                onClick = { onItemClick(item) }
+                                onClick = {
+                                    onRememberFocused(item.id, "fav_media")
+                                    onItemClick(item)
+                                },
+                                modifier = if (restoreFocusItemId == item.id) Modifier.focusRequester(restoreFocusRequester) else Modifier
                             )
                         }
                     }
@@ -181,8 +216,10 @@ fun FavoritesScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
+                                    .then(if (restoreFocusItemId == channel.id) Modifier.focusRequester(restoreFocusRequester) else Modifier)
                                     .tvFocusable(shape = RoundedCornerShape(12.dp))
                                     .clickable {
+                                        onRememberFocused(channel.id, "fav_channels")
                                         onPlayChannel(
                                             PlayerLaunchRequest(
                                                 mediaId = channel.id,

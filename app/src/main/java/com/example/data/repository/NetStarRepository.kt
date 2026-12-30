@@ -44,6 +44,7 @@ class NetStarRepository(context: Context) {
     private val fetcher = ExtensionManifestFetcher()
     val downloadEngine = DownloadEngine(context, dao)
     private val catalogPrefs = context.applicationContext.getSharedPreferences("netstar_catalog_pages", Context.MODE_PRIVATE)
+    private val hiddenChannelsPrefs = context.applicationContext.getSharedPreferences("netstar_hidden_channels", Context.MODE_PRIVATE)
     private val _catalogDescriptors = MutableStateFlow(loadCatalogDescriptors())
     val catalogDescriptors: StateFlow<Map<String, CatalogPageDescriptor>> = _catalogDescriptors.asStateFlow()
 
@@ -130,15 +131,18 @@ class NetStarRepository(context: Context) {
                     ).onSuccess { sync ->
                         dao.upsertExtension(sync.extension)
                         if (sync.liveChannels.isNotEmpty()) {
-                            val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
+                            val hiddenIds = getHiddenLiveChannelIds()
+                            val targetChannels = (if (type != ExtensionType.M3U_PLAYLIST) {
                                 normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                             } else {
                                 sync.liveChannels
-                            }
+                            }).filterNot { it.id in hiddenIds }
                             targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
                                 dao.deleteNonFavoriteChannelsByPlaylist(pl)
                             }
-                            dao.upsertLiveChannels(targetChannels)
+                            if (targetChannels.isNotEmpty()) {
+                                dao.upsertLiveChannels(targetChannels)
+                            }
                             syncedPlaylists++
                         }
                         if (isCncBridge) {
@@ -404,7 +408,27 @@ class NetStarRepository(context: Context) {
     }
 
     suspend fun deleteLiveChannel(id: String) {
+        addHiddenLiveChannelId(id)
         dao.deleteLiveChannel(id)
+    }
+
+    suspend fun restoreLiveChannel(channel: LiveChannelEntity) {
+        removeHiddenLiveChannelId(channel.id)
+        dao.upsertLiveChannels(listOf(channel))
+    }
+
+    private fun getHiddenLiveChannelIds(): Set<String> {
+        return hiddenChannelsPrefs.getStringSet("hidden_ids", emptySet())?.toSet() ?: emptySet()
+    }
+
+    private fun addHiddenLiveChannelId(id: String) {
+        val updated = getHiddenLiveChannelIds().toMutableSet().apply { add(id) }
+        hiddenChannelsPrefs.edit().putStringSet("hidden_ids", updated).apply()
+    }
+
+    private fun removeHiddenLiveChannelId(id: String) {
+        val updated = getHiddenLiveChannelIds().toMutableSet().apply { remove(id) }
+        hiddenChannelsPrefs.edit().putStringSet("hidden_ids", updated).apply()
     }
 
     suspend fun addOrSyncExtension(
@@ -426,15 +450,18 @@ class NetStarRepository(context: Context) {
         return result.map { sync ->
             dao.upsertExtension(sync.extension)
             if (sync.liveChannels.isNotEmpty()) {
-                val targetChannels = if (type != ExtensionType.M3U_PLAYLIST) {
+                val hiddenIds = getHiddenLiveChannelIds()
+                val targetChannels = (if (type != ExtensionType.M3U_PLAYLIST) {
                     normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                 } else {
                     sync.liveChannels
-                }
+                }).filterNot { it.id in hiddenIds }
                 targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
                     dao.deleteNonFavoriteChannelsByPlaylist(pl)
                 }
-                dao.upsertLiveChannels(targetChannels)
+                if (targetChannels.isNotEmpty()) {
+                    dao.upsertLiveChannels(targetChannels)
+                }
             }
             if (isCncBridge) {
                 dao.deleteAddonCatalogByProvider(sync.extension.name)

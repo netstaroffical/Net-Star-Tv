@@ -48,6 +48,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,11 +57,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaType
@@ -93,9 +97,13 @@ fun LiveTvScreen(
     onDeleteChannel: (LiveChannelEntity) -> Unit,
     onImportM3uUrl: (url: String, name: String, catalogName: String) -> Unit,
     onImportM3uRaw: (rawText: String, name: String, catalogName: String) -> Unit,
+    restoreFocusChannelId: String? = null,
+    onRememberFocusedChannel: (channelId: String, category: String) -> Unit = { _, _ -> },
+    onFocusRestored: (channelId: String) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     var showImportDialog by remember { mutableStateOf(false) }
+    val restoreFocusRequester = remember { FocusRequester() }
 
     val channelBuckets = remember(channels) {
         channels.associate { ch ->
@@ -160,6 +168,20 @@ fun LiveTvScreen(
                 bucket.lowercase().contains(q) ||
                 ch.sourcePlaylist.lowercase().contains(q)
             matchCat && matchQuery
+        }
+    }
+
+    LaunchedEffect(restoreFocusChannelId, filteredChannels) {
+        val targetId = restoreFocusChannelId ?: return@LaunchedEffect
+        val idx = filteredChannels.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            val headerOffset = if (isSyncing) 4 else 3
+            runCatching { listState.scrollToItem(headerOffset + idx) }
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(targetId)
+        } else if (filteredChannels.isNotEmpty()) {
+            onFocusRestored(targetId)
         }
     }
 
@@ -339,7 +361,9 @@ fun LiveTvScreen(
                 LiveChannelRow(
                     channel = channel,
                     bucketLabel = bucketLabel,
+                    playFocusRequester = if (channel.id == restoreFocusChannelId) restoreFocusRequester else null,
                     onPlay = {
+                        onRememberFocusedChannel(channel.id, selectedCategory)
                         onPlayChannel(
                             PlayerLaunchRequest(
                                 mediaId = channel.id,
@@ -370,6 +394,7 @@ fun LiveTvScreen(
 private fun LiveChannelRow(
     channel: LiveChannelEntity,
     bucketLabel: String,
+    playFocusRequester: FocusRequester? = null,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: (() -> Unit)?,
@@ -395,6 +420,7 @@ private fun LiveChannelRow(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
+                    .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier)
                     .tvFocusable(shape = RoundedCornerShape(12.dp))
                     .clickable(onClick = onPlay)
                     .padding(horizontal = 8.dp, vertical = 8.dp),

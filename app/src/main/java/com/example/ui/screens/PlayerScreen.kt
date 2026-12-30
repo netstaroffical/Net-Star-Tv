@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
@@ -82,6 +84,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -89,7 +92,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -130,6 +135,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.data.local.LiveChannelEntity
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.ClearKeyUtils
 import com.example.data.model.EpisodeItem
@@ -138,7 +144,9 @@ import com.example.data.model.StreamFormat
 import com.example.data.model.StreamHeaderUtils
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
+import com.example.ui.components.LiveChannelSidebarOverlay
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.data.model.VideoQualityPreset
 import com.example.data.network.NetStarHttpClient
 import com.example.ui.components.AudioBoosterDialog
@@ -152,6 +160,8 @@ import com.example.ui.components.VideoQualityDialog
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ObsidianBlack
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.border
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.math.abs
@@ -175,10 +185,18 @@ fun PlayerScreen(
     onAudioBoostChanged: (Int) -> Unit,
     onSaveProgress: (positionMs: Long, durationMs: Long) -> Unit,
     onSwitchEpisode: (EpisodeItem) -> Unit = {},
+    liveChannels: List<LiveChannelEntity> = emptyList(),
+    onToggleLiveChannelFavorite: (LiveChannelEntity) -> Unit = {},
+    onDeleteLiveChannel: (LiveChannelEntity) -> Unit = {},
+    onUndoDeleteLiveChannel: (LiveChannelEntity) -> Unit = {},
+    onResolveLiveChannel: suspend (LiveChannelEntity) -> Result<StreamSource> = {
+        Result.failure(UnsupportedOperationException("Channel resolver not attached"))
+    },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val coroutineScope = rememberCoroutineScope()
 
     // Resolve starting engine:
     // - ClearKey DRM or DASH (.mpd) streams MUST use Media3 ExoPlayer.
@@ -202,6 +220,8 @@ fun PlayerScreen(
         }
     }
 
+    var activeChannelId by remember(request.mediaId) { mutableStateOf(request.mediaId) }
+    var activeTitle by remember(request.mediaId, request.title) { mutableStateOf(request.title) }
     var activeUrl by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.streamUrl) }
     var activeSubtitle by remember(request.mediaId, request.subtitle) { mutableStateOf(request.subtitle) }
     var activeFormat by remember(request.mediaId, request.format) { mutableStateOf(request.format) }
@@ -209,6 +229,13 @@ fun PlayerScreen(
     var activeDrmType by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseType) }
     var activeDrmKey by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseKey) }
     var activeEngine by remember(initialEngine) { mutableStateOf(initialEngine) }
+
+    // Live TV quick channel list sidebar state
+    var showLiveChannelSidebar by remember { mutableStateOf(false) }
+    var sidebarInteractionTick by remember { mutableIntStateOf(0) }
+    var recentlyDeletedChannel by remember { mutableStateOf<LiveChannelEntity?>(null) }
+    var undoBannerToken by remember { mutableIntStateOf(0) }
+    var controlsInteractionTick by remember { mutableIntStateOf(0) }
 
     val nextEpisode = remember(request.seriesEpisodes, request.currentEpisodeId) {
         val list = request.seriesEpisodes
@@ -304,8 +331,65 @@ fun PlayerScreen(
     var vlcSubTracks by remember { mutableStateOf<List<SimpleTrackOption>>(emptyList()) }
 
     val playerFocusRequester = remember { FocusRequester() }
+    val topBackFocusRequester = remember { FocusRequester() }
+    val topChannelsFocusRequester = remember { FocusRequester() }
+    val topLockFocusRequester = remember { FocusRequester() }
+    val centerRewindFocusRequester = remember { FocusRequester() }
+    val centerPlayPauseFocusRequester = remember { FocusRequester() }
+    val centerForwardFocusRequester = remember { FocusRequester() }
+    val centerNextEpFocusRequester = remember { FocusRequester() }
+    val seekBarFocusRequester = remember { FocusRequester() }
+    val bottomRowState = rememberLazyListState()
+
+    val canShowPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null
+    val bottomChipIds = remember(request.isLive, request.seriesEpisodes.size, nextEpisode != null, canShowPip, liveChannels.isNotEmpty()) {
+        buildList {
+            if (request.isLive && liveChannels.isNotEmpty()) add("channels")
+            if (request.seriesEpisodes.isNotEmpty()) add("episodes")
+            if (nextEpisode != null) add("next_ep")
+            add("sources")
+            add("boost")
+            add("quality")
+            add("audio_sub")
+            add("fit")
+            add("speed")
+            add("rotate")
+            if (canShowPip) add("pip")
+        }
+    }
+    val bottomChipRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun chipRequester(id: String): FocusRequester =
+        bottomChipRequesters.getOrPut(id) { FocusRequester() }
+    val firstBottomChipId = bottomChipIds.firstOrNull() ?: "sources"
+    val firstBottomChipRequester = chipRequester(firstBottomChipId)
+
     LaunchedEffect(Unit) {
-        runCatching { playerFocusRequester.requestFocus() }
+        runCatching {
+            if (controlsVisible && !controlsLocked && errorMessage == null && !showLiveChannelSidebar) {
+                delay(80L)
+                centerPlayPauseFocusRequester.requestFocus()
+            } else {
+                playerFocusRequester.requestFocus()
+            }
+        }
+    }
+
+    // Restore focus to Center Play/Pause whenever controls open (and sidebar is closed)
+    LaunchedEffect(controlsVisible, showLiveChannelSidebar, controlsLocked) {
+        if (!showLiveChannelSidebar && controlsVisible && !controlsLocked && errorMessage == null) {
+            delay(80L)
+            runCatching { centerPlayPauseFocusRequester.requestFocus() }
+        } else if (!showLiveChannelSidebar && !controlsVisible) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
+    // Auto-hide Undo banner inside Live TV sidebar after 5 seconds
+    LaunchedEffect(undoBannerToken) {
+        if (recentlyDeletedChannel != null) {
+            delay(5_000L)
+            recentlyDeletedChannel = null
+        }
     }
 
     // Build Media3 ExoPlayer via createClearKeyExoPlayer when activeEngine == EXO_PLAYER
@@ -435,6 +519,60 @@ fun PlayerScreen(
         exoPlayer?.seekTo(safe)
         libVlcHolder?.second?.time = safe
         currentPosMs = safe
+    }
+
+    fun switchToLiveChannel(channel: LiveChannelEntity, hideSidebar: Boolean = true) {
+        if (hideSidebar) {
+            showLiveChannelSidebar = false
+        }
+        coroutineScope.launch {
+            isBuffering = true
+            errorMessage = null
+            retryAttempt = 0
+            isAutoRetrying = false
+            resumeTargetMs = 0L
+            onResolveLiveChannel(channel)
+                .onSuccess { resolved ->
+                    activeChannelId = channel.id
+                    activeTitle = channel.name
+                    activeSubtitle = "LIVE · ${channel.catalogName.ifBlank { channel.category }} (${channel.quality})"
+                    activeUrl = resolved.url
+                    activeFormat = resolved.format
+                    activeHeaders = StreamHeaderUtils.sanitizeHeaders(
+                        StreamHeaderUtils.decodeHeaders(channel.headersJson) + resolved.headers
+                    )
+                    activeDrmType = resolved.drmLicenseType ?: channel.drmLicenseType
+                    activeDrmKey = resolved.drmLicenseKey ?: channel.drmLicenseKey
+                    activeEngine = VideoPlayerEngine.EXO_PLAYER
+                    if (!hideSidebar) {
+                        sidebarInteractionTick++
+                    }
+                }
+                .onFailure { err ->
+                    isBuffering = false
+                    errorMessage = "Unable to switch to ${channel.name}: ${err.message ?: "no stream found"}"
+                }
+        }
+    }
+
+    fun deleteLiveChannelFromSidebar(channel: LiveChannelEntity) {
+        val currentList = liveChannels
+        val delIdx = currentList.indexOfFirst { it.id == channel.id }
+        val remaining = currentList.filterNot { it.id == channel.id }
+        onDeleteLiveChannel(channel)
+        recentlyDeletedChannel = channel
+        undoBannerToken++
+        sidebarInteractionTick++
+        if (channel.id == activeChannelId) {
+            val nextChannel = remaining.getOrNull(delIdx.coerceAtMost(remaining.lastIndex))
+                ?: remaining.firstOrNull()
+            if (nextChannel != null) {
+                switchToLiveChannel(nextChannel, hideSidebar = false)
+            } else {
+                showLiveChannelSidebar = false
+                onBack()
+            }
+        }
     }
 
     fun switchToSource(src: StreamSource) {
@@ -616,6 +754,7 @@ fun PlayerScreen(
 
     BackHandler(enabled = true) {
         when {
+            showLiveChannelSidebar -> showLiveChannelSidebar = false
             showEpisodesDialog -> showEpisodesDialog = false
             showSourcesDialog -> showSourcesDialog = false
             showBoosterDialog -> showBoosterDialog = false
@@ -672,11 +811,19 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 4s while playing
-    LaunchedEffect(controlsVisible, isPlaying, controlsLocked) {
-        if (controlsVisible && isPlaying && !controlsLocked) {
-            delay(4000L)
+    // Auto-hide controls after 4.5s while playing (resets on any D-pad interaction)
+    LaunchedEffect(controlsVisible, isPlaying, controlsLocked, controlsInteractionTick, showLiveChannelSidebar) {
+        if (controlsVisible && isPlaying && !controlsLocked && !showLiveChannelSidebar) {
+            delay(4500L)
             controlsVisible = false
+        }
+    }
+
+    // Auto-hide Live TV quick channel sidebar after 7s of inactivity while playing
+    LaunchedEffect(showLiveChannelSidebar, isPlaying, sidebarInteractionTick) {
+        if (showLiveChannelSidebar && isPlaying) {
+            delay(7_000L)
+            showLiveChannelSidebar = false
         }
     }
 
@@ -935,10 +1082,33 @@ fun PlayerScreen(
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (showLiveChannelSidebar) {
+                    sidebarInteractionTick++
+                    return@onPreviewKeyEvent false
+                }
+                if (controlsVisible) {
+                    controlsInteractionTick++
+                }
                 when (keyEvent.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_MENU -> {
+                        if (request.isLive && liveChannels.isNotEmpty()) {
+                            controlsVisible = false
+                            sidebarInteractionTick++
+                            showLiveChannelSidebar = true
+                            true
+                        } else {
+                            controlsVisible = !controlsVisible
+                            true
+                        }
+                    }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         togglePlayPause()
-                        controlsVisible = true
+                        if (request.isLive && liveChannels.isNotEmpty() && !controlsVisible && isPlaying) {
+                            sidebarInteractionTick++
+                            showLiveChannelSidebar = true
+                        } else {
+                            controlsVisible = true
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> {
@@ -948,7 +1118,13 @@ fun PlayerScreen(
                     }
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                         exoPlayer?.pause(); libVlcHolder?.second?.pause()
-                        controlsVisible = true
+                        if (request.isLive && liveChannels.isNotEmpty()) {
+                            controlsVisible = false
+                            sidebarInteractionTick++
+                            showLiveChannelSidebar = true
+                        } else {
+                            controlsVisible = true
+                        }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
@@ -968,8 +1144,13 @@ fun PlayerScreen(
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER -> {
                         if (!controlsVisible || controlsLocked) {
-                            togglePlayPause()
-                            controlsVisible = true
+                            if (request.isLive && liveChannels.isNotEmpty() && !controlsLocked) {
+                                sidebarInteractionTick++
+                                showLiveChannelSidebar = true
+                            } else {
+                                togglePlayPause()
+                                controlsVisible = true
+                            }
                             true
                         } else {
                             // Let focused player button receive the click!
@@ -977,9 +1158,14 @@ fun PlayerScreen(
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!controlsVisible && !request.isLive) {
-                            seekToMs(getCurrentPosition() - 10_000L)
-                            controlsVisible = true
+                        if (!controlsVisible) {
+                            if (request.isLive && liveChannels.isNotEmpty()) {
+                                sidebarInteractionTick++
+                                showLiveChannelSidebar = true
+                            } else if (!request.isLive) {
+                                seekToMs(getCurrentPosition() - 10_000L)
+                                controlsVisible = true
+                            }
                             true
                         } else {
                             // Let D-Pad navigate left across visible controls
@@ -1017,6 +1203,8 @@ fun PlayerScreen(
                         player = exoPlayer
                         useController = false
                         keepScreenOn = true
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1045,6 +1233,8 @@ fun PlayerScreen(
                 factory = { ctx ->
                     VLCVideoLayout(ctx).apply {
                         keepScreenOn = true
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1292,9 +1482,9 @@ fun PlayerScreen(
             }
         }
 
-        // Overlay Controls
+        // Overlay Controls (hidden when Quick Channel List sidebar is open)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && !showLiveChannelSidebar,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -1318,7 +1508,7 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(12.dp)
-                            .tvFocusable(shape = CircleShape)
+                            .tvIconFocusRing()
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -1345,7 +1535,14 @@ fun PlayerScreen(
                                 onBack()
                             },
                             modifier = Modifier
-                                .tvFocusable(shape = CircleShape)
+                                .focusRequester(topBackFocusRequester)
+                                .focusProperties {
+                                    up = FocusRequester.Cancel
+                                    left = FocusRequester.Cancel
+                                    down = centerPlayPauseFocusRequester
+                                    right = if (request.isLive && liveChannels.isNotEmpty()) topChannelsFocusRequester else topLockFocusRequester
+                                }
+                                .tvIconFocusRing()
                                 .testTag("player_back_button")
                         ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Exit player", tint = Color.White)
@@ -1356,7 +1553,7 @@ fun PlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = request.title,
+                                    text = activeTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     maxLines = 1,
@@ -1381,9 +1578,38 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (request.isLive && liveChannels.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    controlsVisible = false
+                                    sidebarInteractionTick++
+                                    showLiveChannelSidebar = true
+                                },
+                                modifier = Modifier
+                                    .focusRequester(topChannelsFocusRequester)
+                                    .focusProperties {
+                                        up = FocusRequester.Cancel
+                                        left = topBackFocusRequester
+                                        right = topLockFocusRequester
+                                        down = centerPlayPauseFocusRequester
+                                    }
+                                    .tvIconFocusRing()
+                                    .testTag("player_channels_button")
+                            ) {
+                                Icon(Icons.Filled.LiveTv, contentDescription = "Channel list", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                         IconButton(
                             onClick = { controlsLocked = true },
-                            modifier = Modifier.tvFocusable(shape = CircleShape)
+                            modifier = Modifier
+                                .focusRequester(topLockFocusRequester)
+                                .focusProperties {
+                                    up = FocusRequester.Cancel
+                                    right = FocusRequester.Cancel
+                                    left = if (request.isLive && liveChannels.isNotEmpty()) topChannelsFocusRequester else topBackFocusRequester
+                                    down = centerPlayPauseFocusRequester
+                                }
+                                .tvIconFocusRing()
                         ) {
                             Icon(Icons.Filled.LockOpen, contentDescription = "Lock controls", tint = Color.White)
                         }
@@ -1397,10 +1623,20 @@ fun PlayerScreen(
                     ) {
                         if (!request.isLive) {
                             IconButton(
-                                onClick = { seekToMs(getCurrentPosition() - 10_000L) },
+                                onClick = {
+                                    seekToMs(getCurrentPosition() - 10_000L)
+                                    controlsInteractionTick++
+                                },
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .tvFocusable(shape = CircleShape)
+                                    .focusRequester(centerRewindFocusRequester)
+                                    .focusProperties {
+                                        up = topBackFocusRequester
+                                        down = seekBarFocusRequester
+                                        left = FocusRequester.Cancel
+                                        right = centerPlayPauseFocusRequester
+                                    }
+                                    .tvIconFocusRing(focusedScale = 1.12f)
                             ) {
                                 Icon(
                                     Icons.Filled.Replay10,
@@ -1411,10 +1647,24 @@ fun PlayerScreen(
                             }
                         }
                         IconButton(
-                            onClick = { togglePlayPause() },
+                            onClick = {
+                                togglePlayPause()
+                                controlsInteractionTick++
+                            },
                             modifier = Modifier
                                 .size(70.dp)
-                                .tvFocusable(shape = CircleShape, focusedScale = 1.08f)
+                                .focusRequester(centerPlayPauseFocusRequester)
+                                .focusProperties {
+                                    up = topBackFocusRequester
+                                    down = if (!request.isLive) seekBarFocusRequester else firstBottomChipRequester
+                                    left = if (!request.isLive) centerRewindFocusRequester else FocusRequester.Cancel
+                                    right = when {
+                                        !request.isLive -> centerForwardFocusRequester
+                                        nextEpisode != null -> centerNextEpFocusRequester
+                                        else -> FocusRequester.Cancel
+                                    }
+                                }
+                                .tvIconFocusRing(focusedBorderColor = Color.White, focusedScale = 1.12f)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.94f))
                                 .testTag("player_play_pause_button")
@@ -1428,10 +1678,20 @@ fun PlayerScreen(
                         }
                         if (!request.isLive) {
                             IconButton(
-                                onClick = { seekToMs(getCurrentPosition() + 10_000L) },
+                                onClick = {
+                                    seekToMs(getCurrentPosition() + 10_000L)
+                                    controlsInteractionTick++
+                                },
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .tvFocusable(shape = CircleShape)
+                                    .focusRequester(centerForwardFocusRequester)
+                                    .focusProperties {
+                                        up = topLockFocusRequester
+                                        down = seekBarFocusRequester
+                                        left = centerPlayPauseFocusRequester
+                                        right = if (nextEpisode != null) centerNextEpFocusRequester else FocusRequester.Cancel
+                                    }
+                                    .tvIconFocusRing(focusedScale = 1.12f)
                             ) {
                                 Icon(
                                     Icons.Filled.Forward10,
@@ -1449,7 +1709,14 @@ fun PlayerScreen(
                                 },
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .tvFocusable(shape = CircleShape)
+                                    .focusRequester(centerNextEpFocusRequester)
+                                    .focusProperties {
+                                        up = topLockFocusRequester
+                                        down = if (!request.isLive) seekBarFocusRequester else firstBottomChipRequester
+                                        left = if (!request.isLive) centerForwardFocusRequester else centerPlayPauseFocusRequester
+                                        right = FocusRequester.Cancel
+                                    }
+                                    .tvIconFocusRing(focusedScale = 1.12f)
                                     .testTag("player_next_episode_button")
                             ) {
                                 Icon(
@@ -1462,7 +1729,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom Scrubber + Iconic Catalog Controls (Sources, Booster, Quality, Multi-Audio, Fit, Speed, Rotate, PiP)
+                    // Bottom Scrubber + Iconic Catalog Controls (explicit D-pad focus wiring for both ExoPlayer & LibVLC)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -1470,10 +1737,56 @@ fun PlayerScreen(
                             .padding(vertical = 8.dp)
                     ) {
                         if (!request.isLive) {
+                            var seekBarFocused by remember { mutableStateOf(false) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        width = if (seekBarFocused) 2.dp else 0.dp,
+                                        color = if (seekBarFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .background(
+                                        color = if (seekBarFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .focusRequester(seekBarFocusRequester)
+                                    .focusProperties {
+                                        up = centerPlayPauseFocusRequester
+                                        down = firstBottomChipRequester
+                                        left = FocusRequester.Cancel
+                                        right = FocusRequester.Cancel
+                                    }
+                                    .onFocusChanged { seekBarFocused = it.isFocused || it.hasFocus }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                seekToMs(getCurrentPosition() - 10_000L)
+                                                controlsInteractionTick++
+                                                showGestureBadge("-10s · ${formatDurationMs(getCurrentPosition())}")
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                seekToMs(getCurrentPosition() + 10_000L)
+                                                controlsInteractionTick++
+                                                showGestureBadge("+10s · ${formatDurationMs(getCurrentPosition())}")
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_CENTER,
+                                            KeyEvent.KEYCODE_ENTER -> {
+                                                togglePlayPause()
+                                                controlsInteractionTick++
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .focusable()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .testTag("player_seek_bar"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(formatDurationMs(currentPosMs), style = MaterialTheme.typography.labelSmall, color = Color.White)
@@ -1483,128 +1796,174 @@ fun PlayerScreen(
                                         isUserSeeking = true
                                         seekSliderValue = value
                                         currentPosMs = (value * durationMs).toLong()
+                                        controlsInteractionTick++
                                     },
                                     onValueChangeFinished = {
                                         if (durationMs > 0L) seekToMs((seekSliderValue * durationMs).toLong())
                                         isUserSeeking = false
                                     },
                                     colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        thumbColor = if (seekBarFocused) Color.White else MaterialTheme.colorScheme.primary,
                                         activeTrackColor = MaterialTheme.colorScheme.primary,
                                         inactiveTrackColor = Color.White.copy(alpha = 0.28f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(horizontal = 8.dp)
-                                        .tvFocusable(shape = RoundedCornerShape(10.dp), focusedScale = 1.0f)
+                                        .focusProperties { canFocus = false }
                                 )
                                 Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelSmall, color = Color.White)
                             }
                         }
 
                         LazyRow(
+                            state = bottomRowState,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("player_bottom_controls_row")
                         ) {
-                            if (request.seriesEpisodes.isNotEmpty()) {
-                                item {
-                                    PlayerToolChip(
-                                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                                        label = "Episodes (${request.seriesEpisodes.size})",
-                                        highlighted = true,
-                                        onClick = { showEpisodesDialog = true }
-                                    )
-                                }
-                            }
-                            if (nextEpisode != null) {
-                                item {
-                                    PlayerToolChip(
-                                        icon = Icons.Filled.SkipNext,
-                                        label = "Next: E${nextEpisode.number}",
-                                        onClick = {
-                                            onSaveProgress(getCurrentPosition(), getDuration())
-                                            onSwitchEpisode(nextEpisode)
-                                        }
-                                    )
-                                }
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.Layers,
-                                    label = "Sources (${availableSources.size})",
-                                    onClick = { showSourcesDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.GraphicEq,
-                                    label = "Boost $audioBoostPercent%",
-                                    highlighted = audioBoostPercent > 100,
-                                    onClick = { showBoosterDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.HighQuality,
-                                    label = qualityPreset.label,
-                                    onClick = { showQualityDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.Audiotrack,
-                                    label = "Audio/Sub",
-                                    onClick = { showTracksDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.AspectRatio,
-                                    label = aspectMode.label,
-                                    onClick = { showFitDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.Speed,
-                                    label = "${playbackSpeed}x",
-                                    onClick = { showSpeedDialog = true }
-                                )
-                            }
-                            item {
-                                PlayerToolChip(
-                                    icon = Icons.Filled.ScreenRotation,
-                                    label = if (isLandscape) "Portrait" else "Rotate",
-                                    onClick = {
-                                        isLandscape = !isLandscape
-                                        activity?.requestedOrientation = if (isLandscape) {
-                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                        } else {
-                                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                        }
+                            bottomChipIds.forEachIndexed { idx, chipId ->
+                                val prevRequester = if (idx > 0) chipRequester(bottomChipIds[idx - 1]) else FocusRequester.Cancel
+                                val nextRequester = if (idx < bottomChipIds.lastIndex) chipRequester(bottomChipIds[idx + 1]) else FocusRequester.Cancel
+                                val upTarget = if (!request.isLive) seekBarFocusRequester else centerPlayPauseFocusRequester
+                                val chipFocusModifier = Modifier
+                                    .focusRequester(chipRequester(chipId))
+                                    .focusProperties {
+                                        up = upTarget
+                                        down = FocusRequester.Cancel
+                                        left = prevRequester
+                                        right = nextRequester
                                     }
-                                )
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
-                                item {
-                                    PlayerToolChip(
-                                        icon = Icons.Filled.PictureInPictureAlt,
-                                        label = "PiP",
-                                        onClick = {
-                                            runCatching {
-                                                val params = PictureInPictureParams.Builder()
-                                                    .setAspectRatio(Rational(16, 9))
-                                                    .build()
-                                                activity.enterPictureInPictureMode(params)
+                                    .onFocusChanged { fs ->
+                                        if (fs.isFocused) {
+                                            controlsInteractionTick++
+                                            coroutineScope.launch {
+                                                runCatching { bottomRowState.animateScrollToItem(idx) }
                                             }
                                         }
-                                    )
+                                    }
+                                item(key = chipId) {
+                                    when (chipId) {
+                                        "channels" -> PlayerToolChip(
+                                            icon = Icons.Filled.LiveTv,
+                                            label = "Channels (${liveChannels.size})",
+                                            highlighted = true,
+                                            onClick = {
+                                                controlsVisible = false
+                                                sidebarInteractionTick++
+                                                showLiveChannelSidebar = true
+                                            },
+                                            modifier = chipFocusModifier.testTag("player_chip_channels")
+                                        )
+                                        "episodes" -> PlayerToolChip(
+                                            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                            label = "Episodes (${request.seriesEpisodes.size})",
+                                            highlighted = true,
+                                            onClick = { showEpisodesDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_episodes")
+                                        )
+                                        "next_ep" -> nextEpisode?.let { ep ->
+                                            PlayerToolChip(
+                                                icon = Icons.Filled.SkipNext,
+                                                label = "Next: E${ep.number}",
+                                                onClick = {
+                                                    onSaveProgress(getCurrentPosition(), getDuration())
+                                                    onSwitchEpisode(ep)
+                                                },
+                                                modifier = chipFocusModifier.testTag("player_chip_next_ep")
+                                            )
+                                        }
+                                        "sources" -> PlayerToolChip(
+                                            icon = Icons.Filled.Layers,
+                                            label = "Sources (${availableSources.size})",
+                                            onClick = { showSourcesDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_sources")
+                                        )
+                                        "boost" -> PlayerToolChip(
+                                            icon = Icons.Filled.GraphicEq,
+                                            label = "Boost $audioBoostPercent%",
+                                            highlighted = audioBoostPercent > 100,
+                                            onClick = { showBoosterDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_boost")
+                                        )
+                                        "quality" -> PlayerToolChip(
+                                            icon = Icons.Filled.HighQuality,
+                                            label = qualityPreset.label,
+                                            onClick = { showQualityDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_quality")
+                                        )
+                                        "audio_sub" -> PlayerToolChip(
+                                            icon = Icons.Filled.Audiotrack,
+                                            label = "Audio/Sub",
+                                            onClick = { showTracksDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_audio_sub")
+                                        )
+                                        "fit" -> PlayerToolChip(
+                                            icon = Icons.Filled.AspectRatio,
+                                            label = aspectMode.label,
+                                            onClick = { showFitDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_fit")
+                                        )
+                                        "speed" -> PlayerToolChip(
+                                            icon = Icons.Filled.Speed,
+                                            label = "${playbackSpeed}x",
+                                            onClick = { showSpeedDialog = true },
+                                            modifier = chipFocusModifier.testTag("player_chip_speed")
+                                        )
+                                        "rotate" -> PlayerToolChip(
+                                            icon = Icons.Filled.ScreenRotation,
+                                            label = if (isLandscape) "Portrait" else "Rotate",
+                                            onClick = {
+                                                isLandscape = !isLandscape
+                                                activity?.requestedOrientation = if (isLandscape) {
+                                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                } else {
+                                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                                }
+                                            },
+                                            modifier = chipFocusModifier.testTag("player_chip_rotate")
+                                        )
+                                        "pip" -> PlayerToolChip(
+                                            icon = Icons.Filled.PictureInPictureAlt,
+                                            label = "PiP",
+                                            onClick = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                                                    runCatching {
+                                                        val params = PictureInPictureParams.Builder()
+                                                            .setAspectRatio(Rational(16, 9))
+                                                            .build()
+                                                        activity.enterPictureInPictureMode(params)
+                                                    }
+                                                }
+                                            },
+                                            modifier = chipFocusModifier.testTag("player_chip_pip")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Live TV Quick Channel List Sidebar Overlay (left side, translucent, keeps video playing behind it)
+        if (request.isLive) {
+            LiveChannelSidebarOverlay(
+                visible = showLiveChannelSidebar,
+                channels = liveChannels,
+                currentChannelId = activeChannelId,
+                recentlyDeleted = recentlyDeletedChannel,
+                onSelectChannel = { channel -> switchToLiveChannel(channel, hideSidebar = true) },
+                onToggleFavorite = onToggleLiveChannelFavorite,
+                onDeleteChannel = { channel -> deleteLiveChannelFromSidebar(channel) },
+                onUndoDelete = { deleted ->
+                    onUndoDeleteLiveChannel(deleted)
+                    recentlyDeletedChannel = null
+                },
+                onUserInteraction = { sidebarInteractionTick++ },
+                onDismiss = { showLiveChannelSidebar = false }
+            )
         }
     }
 }
@@ -1614,19 +1973,20 @@ private fun PlayerToolChip(
     icon: ImageVector,
     label: String,
     highlighted: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-        else ObsidianBlack.copy(alpha = 0.56f),
+        else ObsidianBlack.copy(alpha = 0.65f),
         border = BorderStroke(
             1.dp,
-            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f)
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.18f)
         ),
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .tvFocusable(shape = RoundedCornerShape(12.dp))
+            .tvFocusable(shape = RoundedCornerShape(12.dp), focusedScale = 1.08f)
             .clickable(onClick = onClick)
     ) {
         Row(

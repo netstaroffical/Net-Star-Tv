@@ -39,13 +39,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.local.LiveChannelEntity
 import com.example.data.model.MediaItem
@@ -77,9 +82,32 @@ fun KidsScreen(
     onPlayChannel: (PlayerLaunchRequest) -> Unit,
     onToggleFavorite: (LiveChannelEntity) -> Unit,
     onItemClick: (MediaItem) -> Unit,
+    restoreFocusItemId: String? = null,
+    onRememberFocused: (itemId: String, rowKey: String) -> Unit = { _, _ -> },
+    onFocusRestored: (itemId: String) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     val bgColor = MaterialTheme.colorScheme.background
+    val restoreFocusRequester = remember { FocusRequester() }
+    val kidsRowState = rememberLazyListState()
+
+    LaunchedEffect(restoreFocusItemId, kidsChannels, kidsCatalogItems) {
+        val targetId = restoreFocusItemId ?: return@LaunchedEffect
+        val mediaIdx = kidsCatalogItems.indexOfFirst { it.id == targetId }
+        val chIdx = kidsChannels.indexOfFirst { it.id == targetId }
+        if (mediaIdx >= 0) {
+            runCatching { kidsRowState.scrollToItem(mediaIdx) }
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(targetId)
+        } else if (chIdx >= 0) {
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(targetId)
+        } else if (kidsChannels.isNotEmpty() || kidsCatalogItems.isNotEmpty()) {
+            onFocusRestored(targetId)
+        }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -178,13 +206,18 @@ fun KidsScreen(
             }
             item(key = "kids_catalog_rail") {
                 LazyRow(
+                    state = kidsRowState,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(kidsCatalogItems, key = { "kid_${it.id}" }) { item ->
                         MediaPosterCard(
                             item = item,
-                            onClick = { onItemClick(item) }
+                            onClick = {
+                                onRememberFocused(item.id, "kids_catalog")
+                                onItemClick(item)
+                            },
+                            modifier = if (restoreFocusItemId == item.id) Modifier.focusRequester(restoreFocusRequester) else Modifier
                         )
                     }
                 }
@@ -229,8 +262,10 @@ fun KidsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
+                                .then(if (restoreFocusItemId == channel.id) Modifier.focusRequester(restoreFocusRequester) else Modifier)
                                 .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = AmberGold)
                                 .clickable {
+                                    onRememberFocused(channel.id, "kids_channels")
                                     onPlayChannel(
                                         PlayerLaunchRequest(
                                             mediaId = channel.id,

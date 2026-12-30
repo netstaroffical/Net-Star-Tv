@@ -41,6 +41,12 @@ data class UiFeedback(
     val undoEntry: ContinueWatchingEntity? = null
 )
 
+data class LastFocusedTarget(
+    val route: String,
+    val itemId: String,
+    val rowKey: String? = null
+)
+
 data class NetStarUiState(
     val continueWatching: List<ContinueWatchingEntity> = emptyList(),
     val watchlistIds: Set<String> = emptySet(),
@@ -110,6 +116,12 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     private val _exhaustedRows = MutableStateFlow<Set<String>>(emptySet())
     val exhaustedRows: StateFlow<Set<String>> = _exhaustedRows.asStateFlow()
+
+    private val _lastFocusedTarget = MutableStateFlow<LastFocusedTarget?>(null)
+    val lastFocusedTarget: StateFlow<LastFocusedTarget?> = _lastFocusedTarget.asStateFlow()
+
+    private val _pendingFocusRestore = MutableStateFlow<LastFocusedTarget?>(null)
+    val pendingFocusRestore: StateFlow<LastFocusedTarget?> = _pendingFocusRestore.asStateFlow()
 
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 4)
     val feedback: SharedFlow<UiFeedback> = _feedback.asSharedFlow()
@@ -501,6 +513,21 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         _selectedHomeFilter.value = filter
     }
 
+    fun saveFocusedTarget(route: String, itemId: String, rowKey: String? = null) {
+        _lastFocusedTarget.value = LastFocusedTarget(route = route, itemId = itemId, rowKey = rowKey)
+    }
+
+    fun triggerFocusRestoreOnPlayerExit() {
+        _pendingFocusRestore.value = _lastFocusedTarget.value
+    }
+
+    fun consumeFocusRestore(route: String, itemId: String) {
+        val current = _pendingFocusRestore.value
+        if (current != null && current.route == route && current.itemId == itemId) {
+            _pendingFocusRestore.value = null
+        }
+    }
+
     fun openPlayer(request: PlayerLaunchRequest) {
         _activePlayerRequest.value = request
     }
@@ -767,6 +794,33 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.deleteLiveChannel(channel.id)
             emitFeedback("Removed channel ${channel.name}")
+        }
+    }
+
+    fun restoreLiveChannel(channel: LiveChannelEntity) {
+        viewModelScope.launch {
+            repository.restoreLiveChannel(channel)
+            emitFeedback("Restored ${channel.name}")
+        }
+    }
+
+    suspend fun resolveLiveChannelForPlayer(channel: LiveChannelEntity): Result<StreamSource> {
+        return if (ExtensionManifestFetcher.isResolveMarker(channel.streamUrl)) {
+            repository.resolveLiveChannelStream(channel.streamUrl)
+        } else {
+            val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(channel.streamUrl)
+            Result.success(
+                StreamSource(
+                    id = channel.id,
+                    label = channel.name,
+                    url = normalizedUrl,
+                    quality = channel.quality,
+                    format = StreamFormat.detect(normalizedUrl),
+                    headers = com.example.data.model.StreamHeaderUtils.decodeHeaders(channel.headersJson),
+                    drmLicenseType = channel.drmLicenseType,
+                    drmLicenseKey = channel.drmLicenseKey
+                )
+            )
         }
     }
 

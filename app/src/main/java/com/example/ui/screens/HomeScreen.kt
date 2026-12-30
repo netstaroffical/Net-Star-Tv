@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,8 +70,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -134,11 +138,17 @@ fun HomeScreen(
     loadingMoreRows: Set<String> = emptySet(),
     exhaustedRows: Set<String> = emptySet(),
     onLoadMoreRow: (sectionKey: String, catalogName: String?, currentCount: Int) -> Unit = { _, _, _ -> },
+    restoreFocusItemId: String? = null,
+    restoreFocusRowKey: String? = null,
+    onRememberFocusedCard: (itemId: String, rowKey: String) -> Unit = { _, _ -> },
+    onFocusRestored: (itemId: String) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     var searchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotBlank()) }
     var reorderingKey by remember { mutableStateOf<String?>(null) }
     var dialogSectionKey by remember { mutableStateOf<String?>(null) }
+    val restoreFocusRequester = remember { FocusRequester() }
+    val rowListStates = remember { mutableMapOf<String, LazyListState>() }
 
     val query = uiState.searchQuery.trim().lowercase()
     val activeProfile = uiState.settings.activeProfile
@@ -286,6 +296,18 @@ fun HomeScreen(
     val orderedSectionKeys = remember(availableSectionKeys, uiState.settings.homeSectionOrder) {
         val saved = uiState.settings.homeSectionOrder.filter { it in availableSectionKeys }
         saved + availableSectionKeys.filter { it !in saved }
+    }
+
+    LaunchedEffect(restoreFocusItemId, restoreFocusRowKey, orderedSectionKeys) {
+        val targetRow = restoreFocusRowKey ?: return@LaunchedEffect
+        if (restoreFocusItemId == null) return@LaunchedEffect
+        val secIdx = orderedSectionKeys.indexOf(targetRow)
+        if (secIdx >= 0) {
+            // Scroll the vertical list to roughly bring the target section row into composition
+            // Top static items (hero + top controls + quick actions + chips) precede sections
+            val approxItemIndex = (if (uiState.isSyncingExtension) 5 else 4) + (secIdx * 2)
+            runCatching { listState.scrollToItem(approxItemIndex) }
+        }
     }
 
     fun sectionDisplayName(key: String): String = when (key) {
@@ -850,15 +872,31 @@ fun HomeScreen(
 
                 if (key == SECTION_CONTINUE_WATCHING) {
                     item(key = "rail_$key") {
+                        val rowState = remember(key) { rowListStates.getOrPut(key) { LazyListState() } }
+                        LaunchedEffect(restoreFocusItemId, restoreFocusRowKey, uiState.continueWatching.size) {
+                            if (restoreFocusItemId != null && restoreFocusRowKey == key) {
+                                val itemIdx = uiState.continueWatching.indexOfFirst { it.mediaId == restoreFocusItemId }
+                                if (itemIdx >= 0) {
+                                    runCatching { rowState.scrollToItem(itemIdx) }
+                                    delay(90L)
+                                    runCatching { restoreFocusRequester.requestFocus() }
+                                    onFocusRestored(restoreFocusItemId)
+                                }
+                            }
+                        }
                         LazyRow(
+                            state = rowState,
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.testTag("continue_watching_list")
                         ) {
                             items(uiState.continueWatching, key = { it.mediaId }) { entry ->
+                                val isRestoreTarget = restoreFocusItemId == entry.mediaId && restoreFocusRowKey == key
                                 ContinueWatchingCard(
                                     entry = entry,
+                                    focusRequester = if (isRestoreTarget) restoreFocusRequester else null,
                                     onResume = {
+                                        onRememberFocusedCard(entry.mediaId, key)
                                         val fmt = runCatching { StreamFormat.valueOf(entry.formatName) }.getOrDefault(StreamFormat.AUTO)
                                         val type = runCatching { MediaType.valueOf(entry.mediaTypeName) }.getOrDefault(MediaType.MOVIE)
                                         onPlayRequest(
@@ -893,15 +931,33 @@ fun HomeScreen(
                     val isLoadingMore = key in loadingMoreRows
                     val isRowExhausted = key in exhaustedRows
                     item(key = "rail_$key") {
+                        val rowState = remember(key) { rowListStates.getOrPut(key) { LazyListState() } }
+                        LaunchedEffect(restoreFocusItemId, restoreFocusRowKey, itemsForRow.size) {
+                            if (restoreFocusItemId != null && restoreFocusRowKey == key) {
+                                val itemIdx = itemsForRow.indexOfFirst { it.id == restoreFocusItemId }
+                                if (itemIdx >= 0) {
+                                    runCatching { rowState.scrollToItem(itemIdx) }
+                                    delay(90L)
+                                    runCatching { restoreFocusRequester.requestFocus() }
+                                    onFocusRestored(restoreFocusItemId)
+                                }
+                            }
+                        }
                         LazyRow(
+                            state = rowState,
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.testTag("media_row_$key")
                         ) {
                             items(itemsForRow, key = { "${key}_${it.id}" }) { item ->
+                                val isRestoreTarget = restoreFocusItemId == item.id && restoreFocusRowKey == key
                                 MediaPosterCard(
                                     item = item,
-                                    onClick = { onItemClick(item) }
+                                    onClick = {
+                                        onRememberFocusedCard(item.id, key)
+                                        onItemClick(item)
+                                    },
+                                    modifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier
                                 )
                             }
                             if (query.isEmpty() && itemsForRow.isNotEmpty()) {
