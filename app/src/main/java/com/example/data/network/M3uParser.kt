@@ -195,9 +195,12 @@ object M3uParser {
                     line.startsWith("rtsp://", ignoreCase = true) ||
                     line.startsWith("rtmp://", ignoreCase = true) -> {
                     val (cleanStreamUrl, pipeHeaders) = splitPipeHeaders(line)
-                    val mergedHeaders = linkedMapOf<String, String>()
-                    mergedHeaders.putAll(currentHeaders)
-                    mergedHeaders.putAll(pipeHeaders)
+                    val mergedHeaders = StreamHeaderUtils.sanitizeHeaders(
+                        linkedMapOf<String, String>().apply {
+                            putAll(currentHeaders)
+                            putAll(pipeHeaders)
+                        }
+                    )
 
                     val name = currentName ?: cleanStreamUrl.substringAfterLast('/').substringBefore('?').ifBlank {
                         "Stream ${channels.size + 1}"

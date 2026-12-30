@@ -90,8 +90,10 @@ import com.example.data.model.MediaItem
 import com.example.data.model.MediaType
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.RegionalPriority
+import com.example.data.model.ReleaseDateHelper
 import com.example.data.model.StreamFormat
 import com.example.ui.components.ContinueWatchingCard
+import com.example.ui.components.LoadMorePosterCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
@@ -104,6 +106,8 @@ import com.example.ui.theme.ShieldEmeraldContainer
 import java.io.File
 
 private const val SECTION_CONTINUE_WATCHING = "__continue_watching__"
+private const val SECTION_NEW_RELEASES = "__new_releases__"
+private const val SECTION_RECOMMENDED = "__recommended__"
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -127,6 +131,9 @@ fun HomeScreen(
     onGoToSettings: () -> Unit,
     onSaveSectionOrder: (List<String>) -> Unit = {},
     onResetSectionOrder: () -> Unit = {},
+    loadingMoreRows: Set<String> = emptySet(),
+    exhaustedRows: Set<String> = emptySet(),
+    onLoadMoreRow: (sectionKey: String, catalogName: String?, currentCount: Int) -> Unit = { _, _, _ -> },
     listState: LazyListState = rememberLazyListState()
 ) {
     var searchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotBlank()) }
@@ -222,15 +229,56 @@ fun HomeScreen(
             }
     }
 
+    // Auto-updated "New Releases" row: newest Tamil & Malayalam movies & web series (excluding daily TV serials)
+    val newReleasesItems = remember(filteredByTopChip) {
+        val eligible = filteredByTopChip.filterNot { ReleaseDateHelper.isDailySerial(it) }
+        val regional = eligible.filter {
+            RegionalPriority.isTamil(it.title, it.subtitle, it.description, it.catalogName, it.genres.joinToString(" ")) ||
+                RegionalPriority.isMalayalam(it.title, it.subtitle, it.description, it.catalogName, it.genres.joinToString(" "))
+        }
+        val pool = if (regional.isNotEmpty()) regional else eligible
+        pool.distinctBy { it.stremioId ?: it.title.lowercase() }
+            .sortedWith(
+                compareByDescending<MediaItem> { ReleaseDateHelper.parseSortScore(it.year, it.subtitle) }
+                    .thenBy { RegionalPriority.score(it.title, it.subtitle, it.description, it.catalogName, it.genres) }
+                    .thenByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+            )
+    }
+
+    // Auto-updated "Recommended" row: best-rated + recent Tamil & Malayalam movies & web series (no daily serials)
+    val recommendedItems = remember(filteredByTopChip) {
+        val eligible = filteredByTopChip.filterNot { ReleaseDateHelper.isDailySerial(it) }
+        val regional = eligible.filter {
+            RegionalPriority.isTamil(it.title, it.subtitle, it.description, it.catalogName, it.genres.joinToString(" ")) ||
+                RegionalPriority.isMalayalam(it.title, it.subtitle, it.description, it.catalogName, it.genres.joinToString(" "))
+        }
+        val pool = if (regional.isNotEmpty()) regional else eligible
+        pool.distinctBy { it.stremioId ?: it.title.lowercase() }
+            .sortedWith(
+                compareByDescending<MediaItem> { item ->
+                    val ratingVal = (item.rating.toDoubleOrNull() ?: 5.0).coerceIn(0.0, 10.0)
+                    val yearVal = (ReleaseDateHelper.parseSortScore(item.year, item.subtitle) / 10000).coerceIn(1990, 2030)
+                    val regBonus = when (RegionalPriority.score(item.title, item.subtitle, item.description, item.catalogName, item.genres)) {
+                        0 -> 1.6
+                        1 -> 1.4
+                        else -> 0.0
+                    }
+                    ratingVal + ((yearVal - 2000) * 0.12) + regBonus
+                }
+            )
+    }
+
     val catalogMap = remember(catalogGroups) {
         catalogGroups.associate { (name, items) -> "cat_$name" to (name to items) }
     }
 
     val showContinueWatching = uiState.continueWatching.isNotEmpty() && query.isEmpty()
 
-    val availableSectionKeys = remember(showContinueWatching, catalogGroups) {
+    val availableSectionKeys = remember(showContinueWatching, newReleasesItems, recommendedItems, catalogGroups) {
         buildList {
             if (showContinueWatching) add(SECTION_CONTINUE_WATCHING)
+            if (newReleasesItems.isNotEmpty()) add(SECTION_NEW_RELEASES)
+            if (recommendedItems.isNotEmpty()) add(SECTION_RECOMMENDED)
             catalogGroups.forEach { (name, _) -> add("cat_$name") }
         }
     }
@@ -240,9 +288,12 @@ fun HomeScreen(
         saved + availableSectionKeys.filter { it !in saved }
     }
 
-    fun sectionDisplayName(key: String): String =
-        if (key == SECTION_CONTINUE_WATCHING) "Continue Watching"
-        else catalogMap[key]?.first ?: key.removePrefix("cat_")
+    fun sectionDisplayName(key: String): String = when (key) {
+        SECTION_CONTINUE_WATCHING -> "Continue Watching"
+        SECTION_NEW_RELEASES -> "New Releases"
+        SECTION_RECOMMENDED -> "Recommended"
+        else -> catalogMap[key]?.first ?: key.removePrefix("cat_")
+    }
 
     fun moveSection(key: String, delta: Int) {
         val mutable = orderedSectionKeys.toMutableList()
@@ -661,21 +712,33 @@ fun HomeScreen(
                 val canMoveUp = index > 0
                 val canMoveDown = index < orderedSectionKeys.lastIndex
 
-                val headingTitle = if (key == SECTION_CONTINUE_WATCHING) {
-                    null // resolved in composable with stringResource
-                } else {
-                    catalogMap[key]?.first ?: "Catalog"
+                val headingTitle = when (key) {
+                    SECTION_CONTINUE_WATCHING -> null // resolved in composable with stringResource
+                    SECTION_NEW_RELEASES -> "New Releases"
+                    SECTION_RECOMMENDED -> "Recommended"
+                    else -> catalogMap[key]?.first ?: "Catalog"
                 }
 
                 item(key = "hdr_$key") {
                     val resolvedTitle = headingTitle ?: stringResource(R.string.home_continue_watching)
-                    val resolvedSubtitle = if (key == SECTION_CONTINUE_WATCHING) {
-                        if (isReorderingThis) "Use Up/Down to move section · OK to save"
-                        else "Tap × on any card · Hold heading to reorder"
-                    } else {
-                        val count = catalogMap[key]?.second?.size ?: 0
-                        if (isReorderingThis) "Use Up/Down to move section · OK to save"
-                        else "$count title${if (count == 1) "" else "s"} · Hold heading to reorder"
+                    val resolvedSubtitle = when (key) {
+                        SECTION_CONTINUE_WATCHING -> {
+                            if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                            else "Tap × on any card · Hold heading to reorder"
+                        }
+                        SECTION_NEW_RELEASES -> {
+                            if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                            else "Latest Tamil & Malayalam movies & series · Auto-updated"
+                        }
+                        SECTION_RECOMMENDED -> {
+                            if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                            else "Top picks for you · Excluding daily serials"
+                        }
+                        else -> {
+                            val count = catalogMap[key]?.second?.size ?: 0
+                            if (isReorderingThis) "Use Up/Down to move section · OK to save"
+                            else "$count title${if (count == 1) "" else "s"} · Hold heading to reorder"
+                        }
                     }
 
                     Surface(
@@ -818,17 +881,40 @@ fun HomeScreen(
                         }
                     }
                 } else {
-                    val itemsForCat = catalogMap[key]?.second.orEmpty()
+                    val itemsForRow = when (key) {
+                        SECTION_NEW_RELEASES -> newReleasesItems
+                        SECTION_RECOMMENDED -> recommendedItems
+                        else -> catalogMap[key]?.second.orEmpty()
+                    }
+                    val targetCatalogName = when (key) {
+                        SECTION_NEW_RELEASES, SECTION_RECOMMENDED -> null
+                        else -> catalogMap[key]?.first
+                    }
+                    val isLoadingMore = key in loadingMoreRows
+                    val isRowExhausted = key in exhaustedRows
                     item(key = "rail_$key") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("media_row_$key")
                         ) {
-                            items(itemsForCat, key = { it.id }) { item ->
+                            items(itemsForRow, key = { "${key}_${it.id}" }) { item ->
                                 MediaPosterCard(
                                     item = item,
                                     onClick = { onItemClick(item) }
                                 )
+                            }
+                            if (query.isEmpty() && itemsForRow.isNotEmpty()) {
+                                item(key = "load_more_$key") {
+                                    LoadMorePosterCard(
+                                        isLoading = isLoadingMore,
+                                        isExhausted = isRowExhausted,
+                                        onClick = {
+                                            onLoadMoreRow(key, targetCatalogName, itemsForRow.size)
+                                        },
+                                        testTag = "load_more_btn_$key"
+                                    )
+                                }
                             }
                         }
                     }

@@ -116,14 +116,18 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.AspectRatioMode
@@ -131,6 +135,7 @@ import com.example.data.model.ClearKeyUtils
 import com.example.data.model.EpisodeItem
 import com.example.data.model.PlayerLaunchRequest
 import com.example.data.model.StreamFormat
+import com.example.data.model.StreamHeaderUtils
 import com.example.data.model.StreamSource
 import com.example.data.model.VideoPlayerEngine
 import com.example.ui.components.tvFocusable
@@ -147,6 +152,8 @@ import com.example.ui.components.VideoQualityDialog
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ObsidianBlack
 import kotlinx.coroutines.delay
+import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.videolan.libvlc.LibVLC
@@ -154,7 +161,7 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
-private const val MAX_AUTO_RETRIES = 5
+private const val MAX_AUTO_RETRIES = 3
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalComposeUiApi::class)
@@ -177,10 +184,18 @@ fun PlayerScreen(
     // - ClearKey DRM or DASH (.mpd) streams MUST use Media3 ExoPlayer.
     // - Live TV defaults to ExoPlayer.
     // - Normal non-DRM VOD/torrent streams keep LibVLC when Auto is selected.
-    val initialEngine = remember(request.mediaId, request.streamUrl, request.isLive, request.preferredEngine, defaultEngine, request.drmLicenseKey) {
+    val sanitizedInitialHeaders = remember(request.headers) {
+        StreamHeaderUtils.sanitizeHeaders(request.headers)
+    }
+    val isInitialHlsWithCustomHeaders = remember(request.streamUrl, request.format, sanitizedInitialHeaders) {
+        val isHls = request.format == StreamFormat.HLS || request.streamUrl.contains(".m3u8", ignoreCase = true)
+        isHls && sanitizedInitialHeaders.isNotEmpty()
+    }
+    val initialEngine = remember(request.mediaId, request.streamUrl, request.isLive, request.preferredEngine, defaultEngine, request.drmLicenseKey, isInitialHlsWithCustomHeaders) {
         when {
             request.requiresExoPlayer() -> VideoPlayerEngine.EXO_PLAYER
             request.isLive -> VideoPlayerEngine.EXO_PLAYER
+            isInitialHlsWithCustomHeaders -> VideoPlayerEngine.EXO_PLAYER
             request.preferredEngine != VideoPlayerEngine.AUTO -> request.preferredEngine
             defaultEngine != VideoPlayerEngine.AUTO -> defaultEngine
             else -> VideoPlayerEngine.LIB_VLC
@@ -190,7 +205,7 @@ fun PlayerScreen(
     var activeUrl by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.streamUrl) }
     var activeSubtitle by remember(request.mediaId, request.subtitle) { mutableStateOf(request.subtitle) }
     var activeFormat by remember(request.mediaId, request.format) { mutableStateOf(request.format) }
-    var activeHeaders by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.headers) }
+    var activeHeaders by remember(request.mediaId, request.streamUrl) { mutableStateOf(sanitizedInitialHeaders) }
     var activeDrmType by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseType) }
     var activeDrmKey by remember(request.mediaId, request.streamUrl) { mutableStateOf(request.drmLicenseKey) }
     var activeEngine by remember(initialEngine) { mutableStateOf(initialEngine) }
@@ -222,6 +237,15 @@ fun PlayerScreen(
             )
         }
         base.distinctBy { it.url }
+    }
+
+    val nextAvailableSource = remember(availableSources, activeUrl) {
+        if (availableSources.size <= 1) null
+        else {
+            val idx = availableSources.indexOfFirst { it.url == activeUrl }
+            val nextIdx = if (idx >= 0) (idx + 1) % availableSources.size else 0
+            availableSources.getOrNull(nextIdx)?.takeIf { it.url != activeUrl }
+        }
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -329,13 +353,13 @@ fun PlayerScreen(
     val libVlcHolder = remember(activeUrl, activeEngine, activeRequiresExo, activeHeaders) {
         if (activeEngine != VideoPlayerEngine.LIB_VLC || activeRequiresExo) null
         else {
-            val ua = activeHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-                ?: NetStarHttpClient.DEFAULT_USER_AGENT
-            val referer = activeHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            val cleanHeaders = StreamHeaderUtils.sanitizeHeaders(activeHeaders)
+            val ua = StreamHeaderUtils.resolveUserAgent(cleanHeaders, NetStarHttpClient.DEFAULT_USER_AGENT)
+            val referer = cleanHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
             val options = arrayListOf(
-                "--network-caching=2500",
-                "--live-caching=2000",
-                "--file-caching=1500",
+                "--network-caching=1800",
+                "--live-caching=1500",
+                "--file-caching=1200",
                 "--http-reconnect",
                 "--http-user-agent=$ua",
                 "--clock-jitter=0",
@@ -347,7 +371,7 @@ fun PlayerScreen(
             val mp = VlcMediaPlayer(libVlc)
             val media = Media(libVlc, Uri.parse(activeUrl)).apply {
                 setHWDecoderEnabled(preferHardwareDecoder, false)
-                addOption(":network-caching=2500")
+                addOption(":network-caching=1800")
                 addOption(":http-reconnect")
                 addOption(":http-user-agent=$ua")
                 if (!referer.isNullOrBlank()) addOption(":http-referrer=$referer")
@@ -413,6 +437,27 @@ fun PlayerScreen(
         currentPosMs = safe
     }
 
+    fun switchToSource(src: StreamSource) {
+        retryAttempt = 0
+        isAutoRetrying = false
+        errorMessage = null
+        isBuffering = true
+        resumeTargetMs = if (request.isLive) 0L else getCurrentPosition()
+        activeUrl = src.url
+        activeSubtitle = "${src.label} · ${src.quality}"
+        activeFormat = src.format
+        activeHeaders = StreamHeaderUtils.sanitizeHeaders(src.headers)
+        activeDrmType = src.drmLicenseType
+        activeDrmKey = src.drmLicenseKey
+        if (src.hasClearKeyDrm() ||
+            src.format == StreamFormat.DASH ||
+            src.url.contains(".mpd", ignoreCase = true) ||
+            ((src.format == StreamFormat.HLS || src.url.contains(".m3u8", ignoreCase = true)) && activeHeaders.isNotEmpty())
+        ) {
+            activeEngine = VideoPlayerEngine.EXO_PLAYER
+        }
+    }
+
     fun reloadCurrentPlayback() {
         isBuffering = true
         errorMessage = null
@@ -424,12 +469,12 @@ fun PlayerScreen(
             it.play()
         }
         libVlcHolder?.second?.let { mp ->
-            val ua = activeHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-                ?: NetStarHttpClient.DEFAULT_USER_AGENT
-            val referer = activeHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            val cleanHeaders = StreamHeaderUtils.sanitizeHeaders(activeHeaders)
+            val ua = StreamHeaderUtils.resolveUserAgent(cleanHeaders, NetStarHttpClient.DEFAULT_USER_AGENT)
+            val referer = cleanHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
             val media = Media(libVlcHolder.first, Uri.parse(activeUrl)).apply {
                 setHWDecoderEnabled(preferHardwareDecoder, false)
-                addOption(":network-caching=3500")
+                addOption(":network-caching=2200")
                 addOption(":http-reconnect")
                 addOption(":http-user-agent=$ua")
                 if (!referer.isNullOrBlank()) addOption(":http-referrer=$referer")
@@ -441,15 +486,13 @@ fun PlayerScreen(
         }
     }
 
-    // Automatic retry in low network (exponential backoff up to 5 attempts)
+    // Automatic retry in low network (short backoff up to 3 attempts)
     LaunchedEffect(isAutoRetrying, retryAttempt) {
         if (isAutoRetrying && retryAttempt in 1..MAX_AUTO_RETRIES) {
             val delayMs = when (retryAttempt) {
-                1 -> 2000L
-                2 -> 3000L
-                3 -> 5000L
-                4 -> 8000L
-                else -> 10000L
+                1 -> 1000L
+                2 -> 2000L
+                else -> 3500L
             }
             delay(delayMs)
             reloadCurrentPlayback()
@@ -484,6 +527,15 @@ fun PlayerScreen(
                     isAutoRetrying = false
                     retryAttempt = 0
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    // After starting fast on <=720p variant, lift the initial cap so ABR can ramp up smoothly to 1080p/4K
+                    if (qualityPreset == VideoQualityPreset.AUTO) {
+                        val currentParams = exoPlayer.trackSelectionParameters
+                        if (currentParams.maxVideoHeight == 720 && currentParams.maxVideoWidth == 1280) {
+                            exoPlayer.trackSelectionParameters = currentParams.buildUpon()
+                                .clearVideoSizeConstraints()
+                                .build()
+                        }
+                    }
                 }
             }
 
@@ -493,12 +545,16 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                if (retryAttempt < MAX_AUTO_RETRIES) {
+                if (isNonRecoverablePlaybackError(error)) {
+                    isAutoRetrying = false
+                    errorMessage = classifyPlaybackError(error)
+                } else if (retryAttempt < MAX_AUTO_RETRIES) {
                     retryAttempt++
                     isAutoRetrying = true
                     errorMessage = null
                 } else {
-                    errorMessage = error.localizedMessage ?: "Low network or unsupported format — try LibVLC"
+                    isAutoRetrying = false
+                    errorMessage = classifyPlaybackError(error)
                 }
             }
         }
@@ -1151,7 +1207,7 @@ fun PlayerScreen(
             }
         }
 
-        // Error Overlay with Retry + Switch Engine fallback
+        // Error Overlay with Retry + Next Source + Switch Engine fallback (TV D-pad focusable)
         if (errorMessage != null) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -1160,12 +1216,17 @@ fun PlayerScreen(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
+                    .testTag("player_error_overlay")
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(20.dp)
                 ) {
-                    Text("Playback Error", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Text(
+                        text = "Stream blocked or unavailable",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = errorMessage.orEmpty(),
@@ -1173,16 +1234,33 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
                             onClick = {
                                 retryAttempt = 0
+                                isAutoRetrying = false
                                 reloadCurrentPlayback()
-                            }
+                            },
+                            modifier = Modifier
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("player_error_retry_button")
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Retry")
+                        }
+                        if (nextAvailableSource != null) {
+                            Button(
+                                onClick = { switchToSource(nextAvailableSource) },
+                                modifier = Modifier
+                                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                    .testTag("player_error_next_source_button")
+                            ) {
+                                Text("Next Source")
+                            }
                         }
                         OutlinedButton(
                             onClick = {
@@ -1193,14 +1271,23 @@ fun PlayerScreen(
                                 }
                                 resumeTargetMs = getCurrentPosition()
                                 retryAttempt = 0
+                                isAutoRetrying = false
                                 errorMessage = null
                                 activeEngine = nextEngine
-                            }
+                            },
+                            modifier = Modifier
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("player_error_switch_engine_button")
                         ) {
                             Text(if (activeEngine == VideoPlayerEngine.EXO_PLAYER) "Try LibVLC" else "Try ExoPlayer")
                         }
                     }
-                    TextButton(onClick = onBack) { Text("Close") }
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocusable(shape = RoundedCornerShape(10.dp))
+                    ) {
+                        Text("Close")
+                    }
                 }
             }
         }
@@ -1648,11 +1735,49 @@ private fun EpisodesPlaylistDialog(
     )
 }
 
+@OptIn(UnstableApi::class)
+private fun isNonRecoverablePlaybackError(error: PlaybackException): Boolean {
+    val cause = error.cause
+    if (cause is HttpDataSource.InvalidResponseCodeException) {
+        return cause.responseCode in setOf(401, 403, 404, 410)
+    }
+    val msg = (error.message.orEmpty() + " " + (cause?.message.orEmpty())).lowercase()
+    return msg.contains("403") || msg.contains("404") || msg.contains("cors")
+}
+
+@OptIn(UnstableApi::class)
+private fun classifyPlaybackError(error: PlaybackException): String {
+    val cause = error.cause
+    if (cause is HttpDataSource.InvalidResponseCodeException) {
+        return when (cause.responseCode) {
+            403 -> "403 Forbidden — stream blocked or missing headers. Try Next Source."
+            404 -> "404 Not Found — stream unavailable or expired."
+            401 -> "401 Unauthorized — token expired or access denied."
+            429 -> "429 Too Many Requests — wait a moment and tap Retry."
+            in 500..599 -> "Server error (${cause.responseCode}) — try Next Source or Retry."
+            else -> "HTTP ${cause.responseCode} — stream unavailable."
+        }
+    }
+    if (cause is SocketTimeoutException || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT) {
+        return "Connection timed out after 15s — check network or try Next Source."
+    }
+    val msg = (error.message.orEmpty() + " " + (cause?.message.orEmpty())).lowercase()
+    return when {
+        msg.contains("cors") -> "Stream blocked by CORS — try Next Source."
+        msg.contains("cleartext") -> "Insecure HTTP blocked — enable HTTP links in Settings."
+        cause is IOException -> "Network error while loading segments — tap Retry or Next Source."
+        else -> error.localizedMessage ?: "Low network or unsupported format — try Next Source or LibVLC"
+    }
+}
+
 /**
  * Builds a Media3 ExoPlayer configured with:
- * - Custom HTTP headers (User-Agent, Referer, Cookie, Origin, etc.) & 30s timeouts + cross-protocol redirects
- * - ClearKey DRM session manager (LocalMediaDrmCallback) when ClearKey kid:key or JWK JSON is provided
- * - Adaptive DASH (.mpd), HLS (.m3u8), SmoothStreaming, and RTSP support with buffer-free tuning
+ * - Sanitized custom HTTP headers (User-Agent, Referer, Origin, Cookie, Authorization, behaviorHints.proxyHeaders.request)
+ *   forwarded identically to master .m3u8 playlists AND all child .ts/.m4s segment requests
+ * - Standard mobile browser User-Agent fallback
+ * - 15s connect/read timeouts & automatic segment retry (3 attempts with short backoff; fail-fast on 403/404)
+ * - Fast HLS startup buffers & initial <=720p adaptive variant ramp-up
+ * - ClearKey DRM session manager when ClearKey kid:key or JWK JSON is provided
  */
 @OptIn(UnstableApi::class)
 fun createClearKeyExoPlayer(
@@ -1667,12 +1792,11 @@ fun createClearKeyExoPlayer(
     playbackSpeed: Float = 1.0f,
     resumePositionMs: Long = 0L
 ): ExoPlayer {
-    val userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-        ?.takeIf { it.isNotBlank() }
-        ?: NetStarHttpClient.DEFAULT_USER_AGENT
+    val sanitized = StreamHeaderUtils.sanitizeHeaders(headers)
+    val userAgent = StreamHeaderUtils.resolveUserAgent(sanitized, NetStarHttpClient.DEFAULT_USER_AGENT)
 
     val requestProperties = linkedMapOf<String, String>()
-    headers.forEach { (k, v) ->
+    sanitized.forEach { (k, v) ->
         if (!k.equals("User-Agent", ignoreCase = true) && k.isNotBlank() && v.isNotBlank()) {
             requestProperties[k] = v
         }
@@ -1680,8 +1804,8 @@ fun createClearKeyExoPlayer(
 
     val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(userAgent)
-        .setConnectTimeoutMs(30_000)
-        .setReadTimeoutMs(30_000)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(15_000)
         .setAllowCrossProtocolRedirects(true)
         .apply {
             if (requestProperties.isNotEmpty()) {
@@ -1689,8 +1813,28 @@ fun createClearKeyExoPlayer(
             }
         }
 
+    // Retry failed segments up to 3 times with short backoff (1s, 2s, 3s); abort immediately on 401/403/404/410
+    val errorPolicy = object : DefaultLoadErrorHandlingPolicy(3) {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val exc = loadErrorInfo.exception
+            if (exc is HttpDataSource.InvalidResponseCodeException &&
+                exc.responseCode in setOf(401, 403, 404, 410)
+            ) {
+                return C.TIME_UNSET
+            }
+            if (loadErrorInfo.errorCount > 3) {
+                return C.TIME_UNSET
+            }
+            return when (loadErrorInfo.errorCount) {
+                1 -> 1_000L
+                2 -> 2_000L
+                else -> 3_000L
+            }
+        }
+    }
+
     val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
-        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+        .setLoadErrorHandlingPolicy(errorPolicy)
 
     if (ClearKeyUtils.isClearKeyDrm(drmLicenseType, drmLicenseKey)) {
         val jwkJson = ClearKeyUtils.toClearKeyJwkJson(drmLicenseKey)
@@ -1703,15 +1847,26 @@ fun createClearKeyExoPlayer(
         }
     }
 
+    // Fast startup buffer thresholds with steady cushion to prevent constant pause/resume loops
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 20_000,
-            /* maxBufferMs = */ 60_000,
-            /* bufferForPlaybackMs = */ if (isLive) 1_500 else 2_000,
-            /* bufferForPlaybackAfterRebufferMs = */ 3_500
+            /* minBufferMs = */ 15_000,
+            /* maxBufferMs = */ 50_000,
+            /* bufferForPlaybackMs = */ if (isLive) 1_000 else 1_200,
+            /* bufferForPlaybackAfterRebufferMs = */ 2_500
         )
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
+
+    // Start on an adaptive <=720p variant for faster first segment, then lift cap once playing smoothly
+    val trackSelector = DefaultTrackSelector(context).apply {
+        setParameters(
+            buildUponParameters()
+                .setMaxVideoSize(1280, 720)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+        )
+    }
 
     val renderersFactory = DefaultRenderersFactory(context).apply {
         setExtensionRendererMode(
@@ -1721,7 +1876,10 @@ fun createClearKeyExoPlayer(
         setEnableDecoderFallback(true)
     }
 
+    val isHls = format == StreamFormat.HLS || streamUrl.contains(".m3u8", ignoreCase = true)
+
     return ExoPlayer.Builder(context, renderersFactory)
+        .setTrackSelector(trackSelector)
         .setMediaSourceFactory(mediaSourceFactory)
         .setLoadControl(loadControl)
         .build()
@@ -1731,7 +1889,7 @@ fun createClearKeyExoPlayer(
                 format == StreamFormat.DASH || streamUrl.contains(".mpd", ignoreCase = true) -> {
                     builder.setMimeType(MimeTypes.APPLICATION_MPD)
                 }
-                format == StreamFormat.HLS || streamUrl.contains(".m3u8", ignoreCase = true) -> {
+                isHls -> {
                     builder.setMimeType(MimeTypes.APPLICATION_M3U8)
                 }
                 format == StreamFormat.SMOOTH -> {
@@ -1741,7 +1899,16 @@ fun createClearKeyExoPlayer(
                     builder.setMimeType(MimeTypes.APPLICATION_RTSP)
                 }
             }
-            setMediaItem(builder.build())
+            val mediaItem = builder.build()
+            if (isHls && !ClearKeyUtils.isClearKeyDrm(drmLicenseType, drmLicenseKey)) {
+                val hlsSource = HlsMediaSource.Factory(httpFactory)
+                    .setAllowChunklessPreparation(true)
+                    .setLoadErrorHandlingPolicy(errorPolicy)
+                    .createMediaSource(mediaItem)
+                setMediaSource(hlsSource)
+            } else {
+                setMediaItem(mediaItem)
+            }
             setPlaybackSpeed(playbackSpeed)
             if (resumePositionMs > 0L && !isLive) seekTo(resumePositionMs)
             playWhenReady = true

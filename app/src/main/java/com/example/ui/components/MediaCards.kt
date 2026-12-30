@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,18 +30,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.ContinueWatchingEntity
+import com.example.data.model.AudioBadgeKind
+import com.example.data.model.AudioLanguageBadge
 import com.example.data.model.MediaItem
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.ObsidianBlack
+import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.StarlightCyan
 
 @Composable
@@ -186,6 +196,15 @@ fun MediaPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val audioBadge = remember(item.id, item.title, item.subtitle, item.description, item.catalogName, item.genres, item.sources) {
+        AudioLanguageBadge.detect(item)
+    }
+    val audioAccent = when (audioBadge.kind) {
+        AudioBadgeKind.MULTI -> ShieldEmerald
+        AudioBadgeKind.DUAL -> AmberGold
+        AudioBadgeKind.ORIGINAL -> StarlightCyan
+    }
+
     Column(
         modifier = modifier
             .width(142.dp)
@@ -212,42 +231,91 @@ fun MediaPosterCard(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.5f to Color.Transparent,
-                            1f to ObsidianBlack.copy(alpha = 0.85f)
+                            0.0f to ObsidianBlack.copy(alpha = 0.45f),
+                            0.28f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            1f to ObsidianBlack.copy(alpha = 0.88f)
                         )
                     )
             )
+            // Audio Language Badge (ORIGINAL / DUAL / MULTI) — top-left
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = ObsidianBlack.copy(alpha = 0.72f),
+                color = ObsidianBlack.copy(alpha = 0.82f),
+                border = BorderStroke(1.dp, audioAccent.copy(alpha = 0.72f)),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
+                    .align(Alignment.TopStart)
+                    .padding(top = 6.dp, start = 6.dp, end = 48.dp)
+                    .testTag("audio_badge_${item.id}")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                Text(
+                    text = audioBadge.badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = audioAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                )
+            }
+            // Star Rating — top-right
+            if (item.rating.isNotBlank() && item.rating != "EXT") {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = ObsidianBlack.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = AmberGold,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = item.rating,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = AmberGold,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = item.rating,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
+            // Bottom-left Quality / Format badge
             FormatBadge(
                 text = item.qualityBadge,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(8.dp)
+                    .padding(7.dp)
             )
+            // Bottom-right Year pill when available
+            val displayYear = Regex("""\b(19|20)\d{2}\b""").find(item.year)?.value
+            if (!displayYear.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = ObsidianBlack.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp)
+                ) {
+                    Text(
+                        text = displayYear,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = Color.White.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
         Text(
             text = item.title,
@@ -258,12 +326,104 @@ fun MediaPosterCard(
             modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp)
         )
         Text(
-            text = item.durationLabel,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = audioBadge.badgeText,
+            style = MaterialTheme.typography.labelSmall,
+            color = audioAccent.copy(alpha = 0.9f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 2.dp, end = 2.dp)
+            modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 1.dp)
         )
+    }
+}
+
+@Composable
+fun LoadMorePosterCard(
+    isLoading: Boolean,
+    isExhausted: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (isExhausted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+    Column(
+        modifier = modifier
+            .width(126.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .tvFocusable(shape = RoundedCornerShape(14.dp), focusedBorderColor = accent)
+            .clickable(enabled = !isLoading && !isExhausted, onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(
+                width = 1.25.dp,
+                color = if (isExhausted) MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.62f)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isExhausted) MaterialTheme.colorScheme.surfaceContainerHigh
+                            else MaterialTheme.colorScheme.primaryContainer
+                        )
+                ) {
+                    when {
+                        isLoading -> CircularProgressIndicator(
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        isExhausted -> Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "All loaded",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Load more titles",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = when {
+                        isLoading -> "Loading..."
+                        isExhausted -> "All Loaded"
+                        else -> "Load More"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isExhausted) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                if (!isLoading && !isExhausted) {
+                    Text(
+                        text = "Next page",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
     }
 }

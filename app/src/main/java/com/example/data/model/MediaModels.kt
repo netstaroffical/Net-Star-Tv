@@ -227,6 +227,183 @@ object RegionalPriority {
     }
 }
 
+enum class AudioBadgeKind(val label: String) {
+    ORIGINAL("ORIGINAL"),
+    DUAL("DUAL"),
+    MULTI("MULTI")
+}
+
+data class AudioBadgeInfo(
+    val kind: AudioBadgeKind,
+    val badgeText: String,
+    val languages: List<String> = emptyList()
+)
+
+object AudioLanguageBadge {
+    private val langPatterns: List<Pair<String, Regex>> = listOf(
+        "TA" to Regex("""\b(tamil|tam|ta)\b|தமிழ்""", RegexOption.IGNORE_CASE),
+        "ML" to Regex("""\b(malayalam|mal|ml)\b|മലയാളം""", RegexOption.IGNORE_CASE),
+        "HI" to Regex("""\b(hindi|hin|hi)\b|हिंदी|हिन्दी""", RegexOption.IGNORE_CASE),
+        "TE" to Regex("""\b(telugu|tel|te)\b|తెలుగు""", RegexOption.IGNORE_CASE),
+        "KN" to Regex("""\b(kannada|kan|kn)\b|ಕನ್ನಡ""", RegexOption.IGNORE_CASE),
+        "EN" to Regex("""\b(english|eng|en)\b""", RegexOption.IGNORE_CASE),
+        "JA" to Regex("""\b(japanese|jpn|ja)\b""", RegexOption.IGNORE_CASE),
+        "KO" to Regex("""\b(korean|kor|ko)\b""", RegexOption.IGNORE_CASE),
+        "ES" to Regex("""\b(spanish|spa|es)\b""", RegexOption.IGNORE_CASE),
+        "FR" to Regex("""\b(french|fra|fre|fr)\b""", RegexOption.IGNORE_CASE)
+    )
+
+    private val multiRegex = Regex("""\b(multi[\s\-]?audio|multi[\s\-]?lang|multi[\s\-]?language|multi)\b""", RegexOption.IGNORE_CASE)
+    private val dualRegex = Regex("""\b(dual[\s\-]?audio|dual)\b""", RegexOption.IGNORE_CASE)
+
+    fun fromLanguageCode(raw: String?): String? {
+        val clean = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            clean == "ta" || clean == "tam" || clean.contains("tamil") -> "TA"
+            clean == "ml" || clean == "mal" || clean.contains("malayalam") -> "ML"
+            clean == "hi" || clean == "hin" || clean.contains("hindi") -> "HI"
+            clean == "te" || clean == "tel" || clean.contains("telugu") -> "TE"
+            clean == "kn" || clean == "kan" || clean.contains("kannada") -> "KN"
+            clean == "en" || clean == "eng" || clean.contains("english") -> "EN"
+            clean == "ja" || clean == "jpn" || clean.contains("japanese") -> "JA"
+            clean == "ko" || clean == "kor" || clean.contains("korean") -> "KO"
+            clean == "es" || clean == "spa" || clean.contains("spanish") -> "ES"
+            clean == "fr" || clean == "fra" || clean == "fre" || clean.contains("french") -> "FR"
+            clean.length == 2 && clean.all { it.isLetter() } -> clean.uppercase()
+            else -> null
+        }
+    }
+
+    fun detectLanguagesFromText(vararg fields: String?): List<String> {
+        val combined = fields.filterNotNull().joinToString(" ")
+        if (combined.isBlank()) return emptyList()
+        val found = linkedSetOf<String>()
+        langPatterns.forEach { (code, regex) ->
+            if (regex.containsMatchIn(combined)) found.add(code)
+        }
+        return found.toList()
+    }
+
+    fun detectFromMetadata(
+        explicitAudioLanguages: List<String> = emptyList(),
+        originalLanguage: String? = null,
+        vararg textFields: String?
+    ): AudioBadgeInfo {
+        val combined = textFields.filterNotNull().joinToString(" ")
+        val explicitCodes = explicitAudioLanguages.mapNotNull { fromLanguageCode(it) }
+        val textCodes = detectLanguagesFromText(*textFields)
+        val merged = (explicitCodes + textCodes).distinct()
+        val originalCode = fromLanguageCode(originalLanguage)
+
+        val finalLangs = if (merged.isNotEmpty()) merged else listOfNotNull(originalCode)
+        val isMultiExplicit = multiRegex.containsMatchIn(combined)
+        val isDualExplicit = dualRegex.containsMatchIn(combined)
+
+        return when {
+            finalLangs.size >= 3 || isMultiExplicit -> {
+                val suffix = if (finalLangs.isNotEmpty()) " · ${finalLangs.take(4).joinToString("/")}" else ""
+                AudioBadgeInfo(AudioBadgeKind.MULTI, "MULTI$suffix", finalLangs)
+            }
+            finalLangs.size == 2 || isDualExplicit -> {
+                val suffix = if (finalLangs.isNotEmpty()) " · ${finalLangs.take(2).joinToString("/")}" else ""
+                AudioBadgeInfo(AudioBadgeKind.DUAL, "DUAL$suffix", finalLangs)
+            }
+            else -> {
+                val primary = finalLangs.firstOrNull() ?: originalCode
+                val suffix = if (!primary.isNullOrBlank()) " · $primary" else ""
+                AudioBadgeInfo(AudioBadgeKind.ORIGINAL, "ORIGINAL$suffix", finalLangs)
+            }
+        }
+    }
+
+    fun detect(item: MediaItem): AudioBadgeInfo {
+        val subUpper = item.subtitle.uppercase()
+        // If subtitle already contains a parsed audio tag from sync (e.g. "MULTI · TA/ML/HI/EN"), parse it cleanly
+        val embeddedRegex = Regex("""(MULTI|DUAL|ORIGINAL)(?:\s*[·•]\s*([A-Z]{2}(?:/[A-Z]{2}){0,3}))?""")
+        val embeddedMatch = embeddedRegex.find(subUpper)
+        if (embeddedMatch != null) {
+            val kind = when (embeddedMatch.groupValues[1]) {
+                "MULTI" -> AudioBadgeKind.MULTI
+                "DUAL" -> AudioBadgeKind.DUAL
+                else -> AudioBadgeKind.ORIGINAL
+            }
+            val codes = embeddedMatch.groupValues.getOrNull(2)
+                ?.takeIf { it.isNotBlank() }
+                ?.split("/")
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+            val text = if (codes.isNotEmpty()) "${kind.label} · ${codes.joinToString("/")}" else kind.label
+            return AudioBadgeInfo(kind, text, codes)
+        }
+
+        // Also check stream labels if available
+        val streamText = item.sources.joinToString(" ") { "${it.label} ${it.quality}" }
+        return detectFromMetadata(
+            explicitAudioLanguages = emptyList(),
+            originalLanguage = null,
+            item.title,
+            item.subtitle,
+            item.description,
+            item.catalogName,
+            item.genres.joinToString(" "),
+            streamText
+        )
+    }
+}
+
+object ReleaseDateHelper {
+    private val isoDateRegex = Regex("""\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b""")
+    private val yearMonthRegex = Regex("""\b((?:19|20)\d{2})-(\d{2})\b""")
+    private val yearRegex = Regex("""\b((?:19|20)\d{2})\b""")
+
+    private val dailySerialRegex = Regex(
+        """\b(daily\s*serial|tv\s*serial|mega\s*serial|soap\s*opera|daily\s*soap|news\s*bulletin|talk\s*show|bigg?\s*boss|star\s*singer|super\s*singer|sun\s*tv\s*serial|vijay\s*tv\s*serial|zee\s*tamil\s*serial|asianet\s*serial|flowers\s*tv\s*serial|mazhavil\s*manorama|surya\s*tv\s*serial|pandian\s*stores|baakiyalakshmi|kayal|vanathai\s*pola|kudumbavilakku|santhwanam|patharamattu)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Returns an integer sort score (YYYYMMDD) where higher = newer release.
+     */
+    fun parseSortScore(yearOrDate: String?, fallbackText: String? = null): Int {
+        val text = "${yearOrDate.orEmpty()} ${fallbackText.orEmpty()}"
+        isoDateRegex.find(text)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return@let
+            val mo = m.groupValues[2].toIntOrNull()?.coerceIn(1, 12) ?: 1
+            val d = m.groupValues[3].toIntOrNull()?.coerceIn(1, 31) ?: 1
+            return y * 10000 + mo * 100 + d
+        }
+        yearMonthRegex.find(text)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return@let
+            val mo = m.groupValues[2].toIntOrNull()?.coerceIn(1, 12) ?: 1
+            return y * 10000 + mo * 100 + 1
+        }
+        val years = yearRegex.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        val latestYear = years.maxOrNull() ?: return 0
+        return latestYear * 10000 + 101
+    }
+
+    fun isDailySerial(item: MediaItem): Boolean {
+        val combined = "${item.title} ${item.subtitle} ${item.catalogName} ${item.genres.joinToString(" ")}"
+        if (dailySerialRegex.containsMatchIn(combined)) return true
+        // Exclude explicit daily soap / serial catalogs
+        val catLower = item.catalogName.lowercase()
+        if (catLower.contains("serial") || catLower.contains("daily soap")) return true
+        return false
+    }
+}
+
+data class CatalogPageDescriptor(
+    val catalogName: String,
+    val addonBaseUrl: String,
+    val providerName: String,
+    val catType: String,
+    val catId: String,
+    val nextSkip: Int = 0,
+    val hasMore: Boolean = true
+)
+
+
+
 object ClearKeyUtils {
 
     fun isClearKeyDrm(licenseType: String?, licenseKey: String?): Boolean {
@@ -284,12 +461,57 @@ object ClearKeyUtils {
 }
 
 object StreamHeaderUtils {
-    fun encodeHeaders(headers: Map<String, String>): String? {
-        if (headers.isEmpty()) return null
-        val obj = org.json.JSONObject()
-        headers.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) obj.put(k.trim(), v.trim())
+    private val invalidHeaderCharsRegex = Regex("""[\u0000-\u001F\u007F]""")
+    private val validHeaderNameRegex = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+
+    fun normalizeHeaderName(rawKey: String): String {
+        val clean = rawKey.replace(invalidHeaderCharsRegex, "").trim()
+        return when (clean.lowercase()) {
+            "user-agent", "ua" -> "User-Agent"
+            "referer", "referrer" -> "Referer"
+            "origin" -> "Origin"
+            "cookie" -> "Cookie"
+            "authorization" -> "Authorization"
+            "accept" -> "Accept"
+            "accept-language" -> "Accept-Language"
+            "range" -> "Range"
+            else -> clean
         }
+    }
+
+    fun sanitizeHeaderValue(rawValue: String): String {
+        return rawValue
+            .replace(invalidHeaderCharsRegex, "")
+            .trim()
+    }
+
+    fun sanitizeHeaders(raw: Map<String, String>): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val clean = linkedMapOf<String, String>()
+        raw.forEach { (k, v) ->
+            val key = normalizeHeaderName(k)
+            val value = sanitizeHeaderValue(v)
+            if (key.isNotEmpty() && value.isNotEmpty() && validHeaderNameRegex.matches(key)) {
+                clean[key] = value
+            }
+        }
+        return clean
+    }
+
+    fun resolveUserAgent(headers: Map<String, String>, fallback: String): String {
+        val sanitized = sanitizeHeaders(headers)
+        return sanitized.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: sanitizeHeaderValue(fallback)
+    }
+
+    fun encodeHeaders(headers: Map<String, String>): String? {
+        val sanitized = sanitizeHeaders(headers)
+        if (sanitized.isEmpty()) return null
+        val obj = org.json.JSONObject()
+        sanitized.forEach { (k, v) -> obj.put(k, v) }
         return if (obj.length() > 0) obj.toString() else null
     }
 
@@ -297,16 +519,16 @@ object StreamHeaderUtils {
         if (json.isNullOrBlank()) return emptyMap()
         return runCatching {
             val obj = org.json.JSONObject(json)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val value = obj.optString(key)
-                    if (key.isNotBlank() && value.isNotBlank()) {
-                        put(key, value)
-                    }
+            val raw = linkedMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optString(key)
+                if (key.isNotBlank() && value.isNotBlank()) {
+                    raw[key] = value
                 }
             }
+            sanitizeHeaders(raw)
         }.getOrDefault(emptyMap())
     }
 }

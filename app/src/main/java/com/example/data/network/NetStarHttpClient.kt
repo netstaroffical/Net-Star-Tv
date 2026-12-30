@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
 
 object NetStarHttpClient {
 
-    const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Android) NetStar/1.0"
+    const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
     @Volatile
     private var dohEnabled: Boolean = false
@@ -34,8 +35,10 @@ object NetStarHttpClient {
     private val userAgentInterceptor = Interceptor { chain ->
         val original = chain.request()
         val requestWithHeaders = original.newBuilder()
-            .header("User-Agent", DEFAULT_USER_AGENT)
             .apply {
+                if (original.header("User-Agent").isNullOrBlank()) {
+                    header("User-Agent", DEFAULT_USER_AGENT)
+                }
                 if (original.header("Accept").isNullOrBlank()) {
                     header("Accept", "*/*")
                 }

@@ -105,6 +105,12 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     private val _lastSyncedAtMs = MutableStateFlow(0L)
     val lastSyncedAtMs: StateFlow<Long> = _lastSyncedAtMs.asStateFlow()
 
+    private val _loadingMoreRows = MutableStateFlow<Set<String>>(emptySet())
+    val loadingMoreRows: StateFlow<Set<String>> = _loadingMoreRows.asStateFlow()
+
+    private val _exhaustedRows = MutableStateFlow<Set<String>>(emptySet())
+    val exhaustedRows: StateFlow<Set<String>> = _exhaustedRows.asStateFlow()
+
     private val _feedback = MutableSharedFlow<UiFeedback>(extraBufferCapacity = 4)
     val feedback: SharedFlow<UiFeedback> = _feedback.asSharedFlow()
 
@@ -192,10 +198,36 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                 repository.syncAllEnabledSources(includeBridges = currentSettings.autoUpdateReposEnabled)
             }.getOrElse { "Sync failed: ${it.message}" }
             _lastSyncedAtMs.value = System.currentTimeMillis()
+            _exhaustedRows.value = emptySet()
             _isSyncingExtension.value = false
             if (showFeedback) {
                 emitFeedback(summary)
             }
+        }
+    }
+
+    fun loadMoreForRow(sectionKey: String, catalogName: String?, currentCount: Int) {
+        if (sectionKey in _loadingMoreRows.value) return
+        viewModelScope.launch {
+            _loadingMoreRows.value = _loadingMoreRows.value + sectionKey
+            val result = if (catalogName != null) {
+                repository.loadMoreForCatalog(catalogName, currentCount)
+            } else {
+                repository.loadMoreForSmartRow()
+            }
+            result.onSuccess { (added, hasMore) ->
+                if (!hasMore || added == 0) {
+                    _exhaustedRows.value = _exhaustedRows.value + sectionKey
+                }
+                val label = catalogName ?: "Home"
+                emitFeedback(
+                    if (added > 0) "Added $added more title${if (added == 1) "" else "s"} to $label"
+                    else "All available titles loaded for $label"
+                )
+            }.onFailure { err ->
+                emitFeedback("Couldn't load more: ${err.message?.take(48) ?: "network error"}")
+            }
+            _loadingMoreRows.value = _loadingMoreRows.value - sectionKey
         }
     }
 
@@ -559,7 +591,12 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun playDirectOrMagnet(rawUrl: String, title: String = "", saveToLibrary: Boolean = true): Boolean {
+    fun playDirectOrMagnet(
+        rawUrl: String,
+        title: String = "",
+        saveToLibrary: Boolean = true,
+        headers: Map<String, String> = emptyMap()
+    ): Boolean {
         val clean = rawUrl.trim()
         if (clean.isEmpty()) {
             emitFeedback("Enter a valid video URL or magnet link")
@@ -588,6 +625,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
         val normalizedUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(clean)
         val format = StreamFormat.detect(normalizedUrl)
+        val cleanHeaders = com.example.data.model.StreamHeaderUtils.sanitizeHeaders(headers)
         val displayTitle = title.ifBlank {
             normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Network Stream" }
         }
@@ -610,7 +648,13 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                 streamUrl = normalizedUrl,
                 format = format,
                 isLive = format == StreamFormat.HLS && normalizedUrl.contains("live", ignoreCase = true),
-                mediaType = MediaType.WEB_STREAM
+                mediaType = MediaType.WEB_STREAM,
+                headers = cleanHeaders,
+                preferredEngine = if (format == StreamFormat.HLS && cleanHeaders.isNotEmpty()) {
+                    VideoPlayerEngine.EXO_PLAYER
+                } else {
+                    VideoPlayerEngine.AUTO
+                }
             )
         )
         return true

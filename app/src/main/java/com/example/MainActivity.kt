@@ -204,6 +204,8 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val isLoadingEpisodes by viewModel.isLoadingEpisodes.collectAsStateWithLifecycle()
     val resolvingEpisodeId by viewModel.resolvingEpisodeId.collectAsStateWithLifecycle()
     val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
+    val loadingMoreRows by viewModel.loadingMoreRows.collectAsStateWithLifecycle()
+    val exhaustedRows by viewModel.exhaustedRows.collectAsStateWithLifecycle()
     val liveTvSearchQuery by viewModel.liveTvSearchQuery.collectAsStateWithLifecycle()
     val liveTvSelectedCategory by viewModel.liveTvSelectedCategory.collectAsStateWithLifecycle()
 
@@ -565,6 +567,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 },
                                 onSaveSectionOrder = viewModel::setHomeSectionOrder,
                                 onResetSectionOrder = viewModel::resetHomeSectionOrder,
+                                loadingMoreRows = loadingMoreRows,
+                                exhaustedRows = exhaustedRows,
+                                onLoadMoreRow = viewModel::loadMoreForRow,
                                 listState = homeListState
                             )
                         }
@@ -758,6 +763,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onBlockedRequest = viewModel::recordBlockedRequest,
                                 onPlayStream = { url, title ->
                                     viewModel.playDirectOrMagnet(url, title)
+                                },
+                                onPlayStreamWithHeaders = { url, title, headers ->
+                                    viewModel.playDirectOrMagnet(url, title, headers = headers)
                                 },
                                 onDownloadStream = { url, title ->
                                     viewModel.startDownload(

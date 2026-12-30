@@ -5,7 +5,7 @@ import com.example.data.model.ExtensionType
 
 object SeedCatalog {
 
-    const val MOVIE_DB_AIOMETADATA_URL = "https://aiostreams.elfhosted.com/stremio/0df5994c-791e-46df-8690-71fc15d4dbdb/eyJpIjoiL2Via3Z3UWcxQk1HS2plY0Qxei8zUT09IiwiZSI6IjRIQjArdU5qTHdYOUxwTWRGL3B5Rmc9PSIsInQiOiJhIn0/manifest.json"
+    const val MOVIE_DB_AIOMETADATA_URL = "https://aiometadata.elfhosted.com/stremio/9b176ea8-f760-4a7b-8889-8773c0362f51/manifest.json"
     const val DEFAULT_BRIDGE_CNCVERSE_URL = "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"
     const val M3U_TAMIL_URL = "https://iptv-org.github.io/iptv/languages/tam.m3u"
     const val M3U_MALAYALAM_URL = "https://iptv-org.github.io/iptv/languages/mal.m3u"
@@ -15,19 +15,19 @@ object SeedCatalog {
 
     /**
      * Default real sources:
-     * - AIOStreams (default live metadata & stream catalog addon)
-     * - CNCVerse Bridge (CineTv, MovieBoxIN, Castle TV, Web Series & separate Bridge Live TV catalog)
+     * - AIOMetadata (default live metadata & catalogs addon)
+     * - CNCVerse Bridge (strictly playable stream URLs & Bridge Live TV catalog)
      * - Tamil, Malayalam & Kids IPTV M3U playlists (live HTTPS auto-fetch)
      */
     fun seedExtensions(): List<ExtensionEntity> = listOf(
         ExtensionEntity(
             id = "ext_db_aiometadata",
-            name = "AIOStreams",
+            name = "AIOMetadata",
             catalogName = "Movies & Series",
             version = "1.0",
             typeName = ExtensionType.STREMIO_ADDON.name,
             endpointUrl = MOVIE_DB_AIOMETADATA_URL,
-            description = "Default live movie & TV series metadata & streams addon.",
+            description = "Default live movie & TV series metadata & catalogs addon.",
             isEnabled = true,
             itemCount = 0,
             lastSyncedAt = 0L,

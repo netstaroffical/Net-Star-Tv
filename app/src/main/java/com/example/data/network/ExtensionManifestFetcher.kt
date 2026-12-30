@@ -4,6 +4,8 @@ import android.util.Log
 import com.example.data.local.CustomMediaEntity
 import com.example.data.local.ExtensionEntity
 import com.example.data.local.LiveChannelEntity
+import com.example.data.model.AudioLanguageBadge
+import com.example.data.model.CatalogPageDescriptor
 import com.example.data.model.ClearKeyUtils
 import com.example.data.model.EpisodeItem
 import com.example.data.model.ExtensionType
@@ -24,7 +26,14 @@ data class ExtensionSyncResult(
     val extension: ExtensionEntity,
     val liveChannels: List<LiveChannelEntity> = emptyList(),
     val catalogItems: List<CustomMediaEntity> = emptyList(),
+    val catalogDescriptors: List<CatalogPageDescriptor> = emptyList(),
     val message: String
+)
+
+data class CatalogPageResult(
+    val items: List<CustomMediaEntity>,
+    val nextSkip: Int,
+    val hasMore: Boolean
 )
 
 data class ResolvedMetadata(
@@ -406,6 +415,7 @@ class ExtensionManifestFetcher {
         cacheSearchCatalogs(addonBaseUrl, json.optJSONArray("catalogs"))
 
         val catalogItems = mutableListOf<CustomMediaEntity>()
+        val catalogDescriptors = mutableListOf<CatalogPageDescriptor>()
         val bridgeLiveChannels = mutableListOf<LiveChannelEntity>()
 
         // 0) Extract any live TV channels declared inside bridge JSON payloads
@@ -556,9 +566,21 @@ class ExtensionManifestFetcher {
                                 providerName = name,
                                 catalogName = finalCatalogName,
                                 addonBaseUrl = addonBaseUrl,
-                                defaultType = catType
+                                defaultType = catType,
+                                maxItems = 40
                             )
                             catalogItems.addAll(parsedMedia)
+                            catalogDescriptors.add(
+                                CatalogPageDescriptor(
+                                    catalogName = finalCatalogName,
+                                    addonBaseUrl = addonBaseUrl,
+                                    providerName = name,
+                                    catType = catType,
+                                    catId = catId,
+                                    nextSkip = minOf(metas.length(), 40),
+                                    hasMore = metas.length() >= 10
+                                )
+                            )
 
                             // Also capture any individual live/tv streams nested inside mixed catalogs
                             if (routeLiveToOthers) {
@@ -640,12 +662,89 @@ class ExtensionManifestFetcher {
             extension = ext,
             liveChannels = distinctLive,
             catalogItems = sortedMedia,
+            catalogDescriptors = catalogDescriptors.distinctBy { it.catalogName.lowercase() },
             message = if (skipMediaCatalogs) {
                 "$name ready for streams${if (distinctLive.isNotEmpty()) " (${distinctLive.size} live TV)" else ""}"
             } else {
                 "Loaded $name ($totalItems titles${if (distinctLive.isNotEmpty()) ", ${distinctLive.size} live TV" else ""}${if (failedCatalogCount > 0) ", $failedCatalogCount failed" else ""})"
             }
         )
+    }
+
+    suspend fun fetchCatalogPage(
+        descriptor: CatalogPageDescriptor,
+        skip: Int
+    ): Result<CatalogPageResult> = withContext(Dispatchers.IO) {
+        val cleanBase = descriptor.addonBaseUrl.trimEnd('/')
+        if (!cleanBase.startsWith("http", true)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid addon base URL"))
+        }
+        val encodedType = URLEncoder.encode(descriptor.catType, "UTF-8")
+        val encodedId = URLEncoder.encode(descriptor.catId, "UTF-8")
+        val nextPage = (skip / 20) + 1
+        val candidateUrls = listOf(
+            "$cleanBase/catalog/$encodedType/$encodedId/skip=$skip.json",
+            "$cleanBase/catalog/$encodedType/$encodedId.json?skip=$skip&page=$nextPage"
+        )
+
+        runCatching {
+            var bestMetas: JSONArray? = null
+            var lastError: String? = null
+            for (pageUrl in candidateUrls) {
+                try {
+                    val req = Request.Builder()
+                        .url(pageUrl)
+                        .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                        .build()
+                    client.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) {
+                            lastError = "HTTP ${res.code}"
+                            return@use
+                        }
+                        val body = res.body?.string().orEmpty().trimStart()
+                        val metas = when {
+                            body.startsWith("{") -> {
+                                val obj = JSONObject(body)
+                                obj.optJSONArray("metas")
+                                    ?: obj.optJSONArray("items")
+                                    ?: obj.optJSONArray("results")
+                            }
+                            body.startsWith("[") -> JSONArray(body)
+                            else -> null
+                        }
+                        if (metas != null && metas.length() > 0) {
+                            bestMetas = metas
+                        }
+                    }
+                    if (bestMetas != null) break
+                } catch (e: Exception) {
+                    lastError = e.message
+                    Log.w(TAG, "Pagination fetch failed for $pageUrl: ${e.message}")
+                }
+            }
+
+            val metas = bestMetas
+                ?: return@runCatching CatalogPageResult(
+                    items = emptyList(),
+                    nextSkip = skip,
+                    hasMore = false
+                )
+
+            val parsed = parseMetaArray(
+                metas = metas,
+                providerName = descriptor.providerName,
+                catalogName = descriptor.catalogName,
+                addonBaseUrl = cleanBase,
+                defaultType = descriptor.catType,
+                maxItems = 50
+            )
+            Log.d(TAG, "Loaded page skip=$skip (${parsed.size} items) for '${descriptor.catalogName}' (lastErr=$lastError)")
+            CatalogPageResult(
+                items = parsed,
+                nextSkip = skip + metas.length(),
+                hasMore = metas.length() >= 10 && parsed.isNotEmpty()
+            )
+        }
     }
 
     private fun cacheSearchCatalogs(addonBaseUrl: String, catalogsArr: JSONArray?) {
@@ -827,10 +926,11 @@ class ExtensionManifestFetcher {
         providerName: String,
         catalogName: String,
         addonBaseUrl: String,
-        defaultType: String
+        defaultType: String,
+        maxItems: Int = 40
     ): List<CustomMediaEntity> {
         val result = mutableListOf<CustomMediaEntity>()
-        val limit = minOf(metas.length(), 150)
+        val limit = minOf(metas.length(), maxItems)
         for (i in 0 until limit) {
             val obj = metas.optJSONObject(i) ?: continue
             val stremioId = obj.optString("id").takeIf { it.isNotBlank() }
@@ -849,7 +949,11 @@ class ExtensionManifestFetcher {
                 .ifBlank { "Item ${i + 1}" }
             val poster = obj.optString("poster").takeIf { it.startsWith("http") }
             val bg = obj.optString("background").takeIf { it.startsWith("http") } ?: poster
-            val year = obj.optString("releaseInfo").ifBlank { obj.optString("year") }
+
+            val releasedIso = obj.optString("released").trim().substringBefore("T")
+                .takeIf { Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it) }
+            val year = releasedIso
+                ?: obj.optString("releaseInfo").ifBlank { obj.optString("year") }
             val rating = obj.optString("imdbRating")
 
             // IMPORTANT: Keep description BLANK if missing so Smart Click Behavior can direct-play items like Castle TV!
@@ -859,17 +963,45 @@ class ExtensionManifestFetcher {
 
             if (isPromoOrInvalidStream(title, desc, streamUrl)) continue
 
-            // Preserve & index regional language tags (TA/Tamil, ML/Malayalam) in subtitle so they are never lost
+            // Parse genres, audioLanguages & original_language for clean ORIGINAL / DUAL / MULTI card badges
             val rawGenres = obj.optJSONArray("genres")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.joinToString(" ")
             }.orEmpty()
-            val rawLang = obj.optString("language") + " " + obj.optString("lang")
-            val regionalTags = RegionalPriority.detectTags(title, desc, catalogName, rawGenres, rawLang)
-            val subtitleText = buildString {
-                if (regionalTags.isNotEmpty()) {
-                    append(regionalTags.first())
-                    append(" · ")
+            val explicitAudioLangs = buildList {
+                listOf("audioLanguages", "audio_languages", "languages", "availableLanguages").forEach { key ->
+                    val arr = obj.optJSONArray(key)
+                    if (arr != null) {
+                        for (j in 0 until arr.length()) {
+                            arr.optString(j).takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    } else {
+                        val s = obj.optString(key)
+                        if (s.isNotBlank()) {
+                            s.split(",", "/", "|").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+                        }
+                    }
                 }
+            }
+            val origLang = obj.optString("original_language")
+                .ifBlank { obj.optString("originalLanguage") }
+                .ifBlank { obj.optString("language") }
+                .ifBlank { obj.optString("lang") }
+                .takeIf { it.isNotBlank() }
+            val extraAudioTags = obj.optString("audio") + " " + obj.optString("subtitles") + " " + obj.optString("tags")
+
+            val audioBadge = AudioLanguageBadge.detectFromMetadata(
+                explicitAudioLanguages = explicitAudioLangs,
+                originalLanguage = origLang,
+                title,
+                desc,
+                catalogName,
+                rawGenres,
+                extraAudioTags
+            )
+
+            val subtitleText = buildString {
+                append(audioBadge.badgeText)
+                append(" · ")
                 append(catalogName)
                 append(" · ")
                 append(metaType.replaceFirstChar { it.uppercase() })
@@ -1535,10 +1667,13 @@ class ExtensionManifestFetcher {
         // Direct headers object
         obj.optJSONObject("headers")?.let { copyJsonObjectStrings(it, map) }
         obj.optString("userAgent").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("User-Agent", it) }
+        obj.optString("user-agent").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("User-Agent", it) }
         obj.optString("referer").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Referer", it) }
         obj.optString("referrer").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Referer", it) }
+        obj.optString("origin").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Origin", it) }
         obj.optString("cookie").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Cookie", it) }
-        return map
+        obj.optString("authorization").takeIf { it.isNotBlank() }?.let { map.putIfAbsent("Authorization", it) }
+        return StreamHeaderUtils.sanitizeHeaders(map)
     }
 
     private fun parseStreamDrm(obj: JSONObject): Pair<String?, String?> {

@@ -10,6 +10,7 @@ import com.example.data.local.NetStarDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.WatchlistEntity
 import com.example.data.model.AppSettings
+import com.example.data.model.CatalogPageDescriptor
 import com.example.data.model.EpisodeItem
 import com.example.data.model.ExtensionType
 import com.example.data.model.MediaItem
@@ -26,8 +27,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 class NetStarRepository(context: Context) {
 
@@ -36,6 +43,9 @@ class NetStarRepository(context: Context) {
     val settingsStore = SettingsDataStore(context)
     private val fetcher = ExtensionManifestFetcher()
     val downloadEngine = DownloadEngine(context, dao)
+    private val catalogPrefs = context.applicationContext.getSharedPreferences("netstar_catalog_pages", Context.MODE_PRIVATE)
+    private val _catalogDescriptors = MutableStateFlow(loadCatalogDescriptors())
+    val catalogDescriptors: StateFlow<Map<String, CatalogPageDescriptor>> = _catalogDescriptors.asStateFlow()
 
     val continueWatching: Flow<List<ContinueWatchingEntity>> = dao.observeContinueWatching()
     val watchlistIds: Flow<Set<String>> = dao.observeWatchlistIds().map { it.toSet() }
@@ -136,6 +146,7 @@ class NetStarRepository(context: Context) {
                         } else if (sync.catalogItems.isNotEmpty()) {
                             dao.deleteAddonCatalogByProvider(sync.extension.name)
                             dao.upsertCustomMediaList(sync.catalogItems)
+                            saveCatalogDescriptors(sync.catalogDescriptors)
                             syncedAddons++
                         }
                     }.onFailure { err ->
@@ -161,6 +172,124 @@ class NetStarRepository(context: Context) {
                 append(" bridge")
             }
         }
+    }
+
+    suspend fun loadMoreForCatalog(
+        catalogName: String,
+        currentRowCount: Int
+    ): Result<Pair<Int, Boolean>> = withContext(Dispatchers.IO) {
+        val key = catalogName.trim().lowercase()
+        val descriptor = _catalogDescriptors.value[key]
+            ?: _catalogDescriptors.value.values.firstOrNull {
+                it.catalogName.equals(catalogName, ignoreCase = true)
+            }
+            ?: return@withContext Result.success(0 to false)
+
+        val requestSkip = maxOf(descriptor.nextSkip, currentRowCount)
+        val pageRes = fetcher.fetchCatalogPage(descriptor, requestSkip)
+        pageRes.map { page ->
+            val existing = dao.observeCustomMedia().first()
+            val existingIds = existing.map { it.id }.toSet()
+            val existingStremioKeys = existing.mapNotNull { e ->
+                e.stremioId?.takeIf { it.isNotBlank() }?.let { "${e.catalogName.lowercase()}|${it.lowercase()}" }
+            }.toSet()
+            val existingTitleKeys = existing.map { "${it.catalogName.lowercase()}|${it.title.trim().lowercase()}" }.toSet()
+
+            val uniqueNew = page.items.filter { item ->
+                val stKey = item.stremioId?.takeIf { it.isNotBlank() }?.let { "${item.catalogName.lowercase()}|${it.lowercase()}" }
+                val titleKey = "${item.catalogName.lowercase()}|${item.title.trim().lowercase()}"
+                item.id !in existingIds &&
+                    (stKey == null || stKey !in existingStremioKeys) &&
+                    titleKey !in existingTitleKeys
+            }
+
+            if (uniqueNew.isNotEmpty()) {
+                dao.upsertCustomMediaList(uniqueNew)
+            }
+            val updatedHasMore = page.hasMore && uniqueNew.isNotEmpty()
+            saveCatalogDescriptors(
+                listOf(
+                    descriptor.copy(
+                        nextSkip = maxOf(page.nextSkip, requestSkip + page.items.size),
+                        hasMore = updatedHasMore
+                    )
+                )
+            )
+            uniqueNew.size to updatedHasMore
+        }
+    }
+
+    suspend fun loadMoreForSmartRow(): Result<Pair<Int, Boolean>> = withContext(Dispatchers.IO) {
+        val candidates = _catalogDescriptors.value.values
+            .filter { it.hasMore }
+            .sortedByDescending { d ->
+                val l = d.catalogName.lowercase()
+                when {
+                    l.contains("tamil") || l.contains("malayalam") -> 3
+                    l.contains("movie") || l.contains("series") -> 2
+                    else -> 1
+                }
+            }
+            .take(2)
+        if (candidates.isEmpty()) {
+            return@withContext Result.success(0 to false)
+        }
+        var addedTotal = 0
+        var anyMore = false
+        for (desc in candidates) {
+            val res = loadMoreForCatalog(desc.catalogName, desc.nextSkip)
+            res.onSuccess { (added, more) ->
+                addedTotal += added
+                if (more) anyMore = true
+            }
+        }
+        Result.success(addedTotal to anyMore)
+    }
+
+    private fun loadCatalogDescriptors(): Map<String, CatalogPageDescriptor> {
+        val raw = catalogPrefs.getString("descriptors_json", null) ?: return emptyMap()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("catalogName").takeIf { it.isNotBlank() } ?: continue
+                    put(
+                        name.lowercase(),
+                        CatalogPageDescriptor(
+                            catalogName = name,
+                            addonBaseUrl = o.optString("addonBaseUrl"),
+                            providerName = o.optString("providerName"),
+                            catType = o.optString("catType"),
+                            catId = o.optString("catId"),
+                            nextSkip = o.optInt("nextSkip", 0),
+                            hasMore = o.optBoolean("hasMore", true)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveCatalogDescriptors(updates: List<CatalogPageDescriptor>) {
+        if (updates.isEmpty()) return
+        val merged = _catalogDescriptors.value.toMutableMap()
+        updates.forEach { merged[it.catalogName.lowercase()] = it }
+        _catalogDescriptors.value = merged
+        val arr = JSONArray()
+        merged.values.forEach { d ->
+            arr.put(
+                JSONObject()
+                    .put("catalogName", d.catalogName)
+                    .put("addonBaseUrl", d.addonBaseUrl)
+                    .put("providerName", d.providerName)
+                    .put("catType", d.catType)
+                    .put("catId", d.catId)
+                    .put("nextSkip", d.nextSkip)
+                    .put("hasMore", d.hasMore)
+            )
+        }
+        catalogPrefs.edit().putString("descriptors_json", arr.toString()).apply()
     }
 
     suspend fun resolveStremioStreams(
@@ -312,6 +441,7 @@ class NetStarRepository(context: Context) {
             } else if (sync.catalogItems.isNotEmpty()) {
                 dao.deleteAddonCatalogByProvider(sync.extension.name)
                 dao.upsertCustomMediaList(sync.catalogItems)
+                saveCatalogDescriptors(sync.catalogDescriptors)
             }
             sync.message
         }
