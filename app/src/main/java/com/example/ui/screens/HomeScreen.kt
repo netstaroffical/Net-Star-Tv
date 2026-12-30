@@ -44,7 +44,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnKey
@@ -311,15 +311,24 @@ fun HomeScreen(
         saved + availableSectionKeys.filter { it !in saved }
     }
 
-    LaunchedEffect(restoreFocusItemId, restoreFocusRowKey, orderedSectionKeys) {
+    LaunchedEffect(restoreFocusItemId, restoreFocusRowKey, orderedSectionKeys, uiState.isSyncingExtension, searchExpanded, query.length, reorderingKey) {
         val targetRow = restoreFocusRowKey ?: return@LaunchedEffect
         if (restoreFocusItemId == null) return@LaunchedEffect
         val secIdx = orderedSectionKeys.indexOf(targetRow)
         if (secIdx >= 0) {
-            // Scroll the vertical list to roughly bring the target section row into composition
-            // Top static items (hero + top controls + quick actions + chips) precede sections
-            val approxItemIndex = (if (uiState.isSyncingExtension) 5 else 4) + (secIdx * 2)
-            runCatching { listState.scrollToItem(approxItemIndex) }
+            // Exact item count before orderedSectionKeys begins:
+            // home_header_banner (1) + sync_strip? + search_bar (1) + global_search_results_section? +
+            // quick_actions (1) + home_filters (1) + reorder_mode_banner?
+            val leadingItems = 1 +
+                (if (uiState.isSyncingExtension) 1 else 0) +
+                1 +
+                (if (query.length >= 2) 1 else 0) +
+                1 +
+                1 +
+                (if (reorderingKey != null) 1 else 0)
+            // Land directly on the rail item (hdr = +0, rail = +1)
+            val railItemIndex = leadingItems + (secIdx * 2) + 1
+            runCatching { listState.scrollToItem(railItemIndex) }
         }
     }
 
@@ -539,37 +548,17 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (uiState.settings.adBlockEnabled) ShieldEmeraldContainer.copy(alpha = 0.9f)
-                            else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.settings.adBlockEnabled) ShieldEmerald.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outline
-                            ),
+                        IconButton(
+                            onClick = onGoToSettings,
                             modifier = Modifier
-                                .tvFocusable(shape = RoundedCornerShape(20.dp), focusedBorderColor = ShieldEmerald)
-                                .clickable(onClick = onGoToSettings)
-                                .testTag("home_adblock_pill")
+                                .tvIconFocusRing()
+                                .testTag("home_settings_button")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = "Ad-Blocker Shield",
-                                    tint = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (uiState.settings.adBlockEnabled) "${uiState.settings.blockedCount}" else "OFF",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (uiState.settings.adBlockEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
                         }
                     }
                 }
@@ -1051,7 +1040,14 @@ fun HomeScreen(
                                 if (itemIdx >= 0) {
                                     runCatching { rowState.scrollToItem(itemIdx) }
                                     delay(90L)
-                                    runCatching { restoreFocusRequester.requestFocus() }
+                                    val focused = runCatching {
+                                        restoreFocusRequester.requestFocus()
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!focused) {
+                                        delay(120L)
+                                        runCatching { restoreFocusRequester.requestFocus() }
+                                    }
                                     onFocusRestored(restoreFocusItemId)
                                 }
                             }

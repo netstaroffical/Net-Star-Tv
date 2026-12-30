@@ -691,7 +691,8 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         rawUrl: String,
         title: String = "",
         saveToLibrary: Boolean = true,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        preferredEngine: VideoPlayerEngine = VideoPlayerEngine.AUTO
     ): Boolean {
         val clean = rawUrl.trim()
         if (clean.isEmpty()) {
@@ -746,10 +747,10 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                 isLive = format == StreamFormat.HLS && normalizedUrl.contains("live", ignoreCase = true),
                 mediaType = MediaType.WEB_STREAM,
                 headers = cleanHeaders,
-                preferredEngine = if (format == StreamFormat.HLS && cleanHeaders.isNotEmpty()) {
-                    VideoPlayerEngine.EXO_PLAYER
-                } else {
-                    VideoPlayerEngine.AUTO
+                preferredEngine = when {
+                    preferredEngine != VideoPlayerEngine.AUTO -> preferredEngine
+                    format == StreamFormat.HLS && cleanHeaders.isNotEmpty() -> VideoPlayerEngine.EXO_PLAYER
+                    else -> VideoPlayerEngine.AUTO
                 }
             )
         )

@@ -44,7 +44,23 @@ object AdBlockEngine {
         "applovin.com",
         "chartboost.com",
         "inmobi.com",
-        "vungle.com"
+        "vungle.com",
+        "ads.youtube.com",
+        "ad.youtube.com",
+        "s.youtube.com",
+        "imasdk.googleapis.com",
+        "fundingchoicesmessages.google.com",
+        "zedo.com",
+        "adroll.com",
+        "bidswitch.net",
+        "smartadserver.com",
+        "adform.net",
+        "admaven.com",
+        "ad-maven.com",
+        "popmyads.com",
+        "clicksor.com",
+        "syndication.realsrv.com",
+        "syndication.exosrv.com"
     )
 
     private val trackerDomains = setOf(
@@ -107,7 +123,12 @@ object AdBlockEngine {
         "/popunder",
         "/banner_ad",
         "/prebid",
-        "adsbygoogle"
+        "adsbygoogle",
+        "/api/stats/ads",
+        "/youtubei/v1/player/ad_break",
+        "/get_midroll_info",
+        "/pcs/activeview",
+        "/ptracking?"
     )
 
     private val videoExtensions = listOf(
@@ -168,6 +189,14 @@ object AdBlockEngine {
     }
 
     fun detectFormat(url: String): StreamFormat = StreamFormat.detect(url)
+
+    fun isYouTubeUrl(url: String): Boolean {
+        val host = extractHost(url) ?: return false
+        return host == "youtube.com" ||
+            host.endsWith(".youtube.com") ||
+            host == "youtu.be" ||
+            host == "youtube-nocookie.com"
+    }
 
     private fun extractHost(url: String): String? {
         return runCatching { Uri.parse(url).host?.lowercase()?.removePrefix("www.") }.getOrNull()

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,6 +107,8 @@ fun DetailScreen(
     onPlayMagnetOrUrl: (url: String, title: String) -> Unit,
     onDownloadSource: (title: String, subtitle: String, source: StreamSource) -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     LaunchedEffect(item.id) {
         if (!item.stremioId.isNullOrBlank() ||
             item.type == MediaType.SERIES ||

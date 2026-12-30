@@ -1,8 +1,16 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Message
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -11,12 +19,16 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +59,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -69,7 +82,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,10 +94,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +114,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.local.SpeedDialShortcut
@@ -103,6 +128,7 @@ import com.example.data.network.AdBlockEngine
 import com.example.data.network.NetStarHttpClient
 import com.example.data.network.StreamSizeProbe
 import com.example.ui.components.FormatBadge
+import com.example.ui.components.LocalIsTvMode
 import com.example.ui.components.tvFocusable
 import com.example.ui.components.tvIconFocusRing
 import com.example.ui.theme.AmberGold
@@ -111,6 +137,7 @@ import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
 import com.example.ui.theme.StarlightCyan
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -130,6 +157,8 @@ fun WebBridgeScreen(
     }
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findHostActivity() }
+    val isTvMode = LocalIsTvMode.current
     val scope = rememberCoroutineScope()
     val shortcutStore = remember { WebBridgeShortcutStore(context.applicationContext) }
     val shortcuts by shortcutStore.shortcuts.collectAsStateWithLifecycle()
@@ -166,6 +195,50 @@ fun WebBridgeScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
 
+    // Fullscreen HTML5 / YouTube video state
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    // TV remote virtual mouse cursor state
+    val toolbarSearchFocusRequester = remember { FocusRequester() }
+    val dashboardSearchFocusRequester = remember { FocusRequester() }
+    val webCursorFocusRequester = remember { FocusRequester() }
+    var isCursorFocused by remember { mutableStateOf(false) }
+    var cursorEnabled by remember(isTvMode) { mutableStateOf(isTvMode) }
+    var webContainerWidthPx by remember { mutableFloatStateOf(1280f) }
+    var webContainerHeightPx by remember { mutableFloatStateOf(720f) }
+    var cursorX by remember { mutableFloatStateOf(640f) }
+    var cursorY by remember { mutableFloatStateOf(300f) }
+    var cursorClickPulseTick by remember { mutableIntStateOf(0) }
+    var showClickPulse by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cursorClickPulseTick) {
+        if (cursorClickPulseTick > 0) {
+            showClickPulse = true
+            delay(180L)
+            showClickPulse = false
+        }
+    }
+
+    LaunchedEffect(customFullscreenView) {
+        val win = activity?.window ?: return@LaunchedEffect
+        val controller = WindowInsetsControllerCompat(win, win.decorView)
+        if (customFullscreenView != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { win ->
+                WindowInsetsControllerCompat(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     val webView = remember {
         WebView(context).apply {
             this.settings.javaScriptEnabled = true
@@ -174,9 +247,49 @@ fun WebBridgeScreen(
             this.settings.allowContentAccess = false
             this.settings.setSupportMultipleWindows(true)
             this.settings.mediaPlaybackRequiresUserGesture = true
+            this.settings.loadWithOverviewMode = true
+            this.settings.useWideViewPort = true
             this.settings.userAgentString = this.settings.userAgentString + " NetStarBridge/1.0"
             isFocusable = true
             isFocusableInTouchMode = true
+        }
+    }
+
+    fun exitCustomFullscreen() {
+        val callback = customViewCallback
+        customFullscreenView = null
+        customViewCallback = null
+        runCatching { callback?.onCustomViewHidden() }
+    }
+
+    fun dispatchCursorTapAt(x: Float, y: Float) {
+        cursorClickPulseTick++
+        val downTime = SystemClock.uptimeMillis()
+        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEvent = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0)
+        runCatching {
+            webView.dispatchTouchEvent(downEvent)
+            webView.dispatchTouchEvent(upEvent)
+        }
+        downEvent.recycle()
+        upEvent.recycle()
+    }
+
+    fun injectYouTubeAdBlockIfNeeded(view: WebView?, url: String?) {
+        if (!settings.adBlockEnabled || url.isNullOrBlank()) return
+        if (AdBlockEngine.isYouTubeUrl(url)) {
+            view?.evaluateJavascript(YOUTUBE_ADBLOCK_JS, null)
+        }
+    }
+
+    LaunchedEffect(showHomeDashboard, isTvMode) {
+        delay(120L)
+        if (showHomeDashboard) {
+            runCatching { dashboardSearchFocusRequester.requestFocus() }
+        } else if (isTvMode && cursorEnabled) {
+            runCatching { webCursorFocusRequester.requestFocus() }
+        } else {
+            runCatching { toolbarSearchFocusRequester.requestFocus() }
         }
     }
 
@@ -224,6 +337,13 @@ fun WebBridgeScreen(
         currentPageUrl = target
         addressText = target
         webView.loadUrl(target)
+        if (isTvMode) {
+            cursorEnabled = true
+            scope.launch {
+                delay(180L)
+                runCatching { webCursorFocusRequester.requestFocus() }
+            }
+        }
     }
 
     fun openHomeDashboard() {
@@ -413,12 +533,14 @@ fun WebBridgeScreen(
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
                 view?.evaluateJavascript(STREAM_ERROR_HOOK_JS, null)
+                injectYouTubeAdBlockIfNeeded(view, loadedUrl)
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
+                injectYouTubeAdBlockIfNeeded(view, url)
             }
         }
 
@@ -429,6 +551,20 @@ fun WebBridgeScreen(
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 if (!title.isNullOrBlank() && !showHomeDashboard) currentPageTitle = title
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customFullscreenView != null) {
+                    runCatching { callback?.onCustomViewHidden() }
+                    return
+                }
+                customFullscreenView = view
+                customViewCallback = callback
+            }
+
+            override fun onHideCustomView() {
+                exitCustomFullscreen()
             }
 
             override fun onCreateWindow(
@@ -446,6 +582,7 @@ fun WebBridgeScreen(
             }
         }
         onDispose {
+            exitCustomFullscreen()
             webView.removeJavascriptInterface("NetStarPlayerBridge")
         }
     }
@@ -461,7 +598,9 @@ fun WebBridgeScreen(
     }
 
     BackHandler(enabled = true) {
-        if (shortcutActionTarget != null) {
+        if (customFullscreenView != null) {
+            exitCustomFullscreen()
+        } else if (shortcutActionTarget != null) {
             shortcutActionTarget = null
         } else if (showAddShortcutDialog) {
             showAddShortcutDialog = false
@@ -478,11 +617,12 @@ fun WebBridgeScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
+            .then(if (!isTvMode) Modifier.statusBarsPadding() else Modifier)
     ) {
         // Top Browser Bridge Bar
         Surface(
@@ -493,7 +633,7 @@ fun WebBridgeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = if (isTvMode) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -563,8 +703,37 @@ fun WebBridgeScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(toolbarSearchFocusRequester)
+                            .onPreviewKeyEvent { ev ->
+                                if (!showHomeDashboard && ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                                ) {
+                                    cursorEnabled = true
+                                    runCatching { webCursorFocusRequester.requestFocus() }.isSuccess
+                                } else false
+                            }
+                            .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = StarlightCyan, focusedScale = 1.0f)
                             .testTag("web_bridge_address_input")
                     )
+                    if (!showHomeDashboard) {
+                        IconButton(
+                            onClick = {
+                                cursorEnabled = !cursorEnabled
+                                if (cursorEnabled) {
+                                    runCatching { webCursorFocusRequester.requestFocus() }
+                                }
+                            },
+                            modifier = Modifier
+                                .tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                                .testTag("web_bridge_cursor_toggle")
+                        ) {
+                            Icon(
+                                Icons.Filled.Mouse,
+                                contentDescription = "Toggle TV cursor",
+                                tint = if (cursorEnabled) StarlightCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             if (!showHomeDashboard) webView.reload()
@@ -608,7 +777,7 @@ fun WebBridgeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = if (isTvMode) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -828,16 +997,144 @@ fun WebBridgeScreen(
             }
         }
 
-        // Main Area: Speed Dial Home Dashboard OR WebView Host
+        // Main Area: Speed Dial Home Dashboard OR WebView Host with TV Virtual Mouse Cursor
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0) {
+                        val oldW = webContainerWidthPx
+                        val oldH = webContainerHeightPx
+                        webContainerWidthPx = size.width.toFloat()
+                        webContainerHeightPx = size.height.toFloat()
+                        if (oldW <= 1280f && cursorX == 640f) {
+                            cursorX = webContainerWidthPx / 2f
+                        } else {
+                            cursorX = cursorX.coerceIn(12f, (webContainerWidthPx - 12f).coerceAtLeast(12f))
+                        }
+                        if (oldH <= 720f && cursorY == 300f) {
+                            cursorY = webContainerHeightPx / 2f
+                        } else {
+                            cursorY = cursorY.coerceIn(12f, (webContainerHeightPx - 12f).coerceAtLeast(12f))
+                        }
+                    }
+                }
         ) {
             AndroidView(
                 factory = { webView },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Virtual Mouse Cursor Overlay Layer for Android TV D-Pad website control
+            if (!showHomeDashboard && cursorEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isCursorFocused) {
+                                Modifier.border(2.dp, StarlightCyan.copy(alpha = 0.6f))
+                            } else Modifier
+                        )
+                        .focusRequester(webCursorFocusRequester)
+                        .onFocusChanged { isCursorFocused = it.isFocused }
+                        .focusable()
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val repeat = ev.nativeKeyEvent.repeatCount
+                            val step = when {
+                                repeat >= 8 -> 48f
+                                repeat >= 2 -> 34f
+                                else -> 22f
+                            }
+                            val edgeMargin = 48f
+                            val scrollStep = if (repeat >= 3) 140 else 95
+                            when (ev.nativeKeyEvent.keyCode) {
+                                android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                                    if (cursorY <= edgeMargin) {
+                                        if (webView.scrollY > 0) {
+                                            webView.scrollBy(0, -scrollStep)
+                                            cursorY = (cursorY - 8f).coerceAtLeast(12f)
+                                        } else {
+                                            // At very top edge: release focus back up to toolbar address bar
+                                            runCatching { toolbarSearchFocusRequester.requestFocus() }
+                                        }
+                                    } else {
+                                        cursorY = (cursorY - step).coerceAtLeast(12f)
+                                    }
+                                    true
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    val maxY = (webContainerHeightPx - 12f).coerceAtLeast(12f)
+                                    if (cursorY >= webContainerHeightPx - edgeMargin) {
+                                        webView.scrollBy(0, scrollStep)
+                                    }
+                                    cursorY = (cursorY + step).coerceAtMost(maxY)
+                                    true
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (cursorX <= edgeMargin) {
+                                        webView.scrollBy(-scrollStep, 0)
+                                    }
+                                    cursorX = (cursorX - step).coerceAtLeast(12f)
+                                    true
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    val maxX = (webContainerWidthPx - 12f).coerceAtLeast(12f)
+                                    if (cursorX >= webContainerWidthPx - edgeMargin) {
+                                        webView.scrollBy(scrollStep, 0)
+                                    }
+                                    cursorX = (cursorX + step).coerceAtMost(maxX)
+                                    true
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                                android.view.KeyEvent.KEYCODE_ENTER,
+                                android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                    dispatchCursorTapAt(cursorX, cursorY)
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .testTag("web_bridge_tv_cursor_layer")
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val tip = Offset(cursorX, cursorY)
+                        if (showClickPulse) {
+                            drawCircle(
+                                color = StarlightCyan.copy(alpha = 0.35f),
+                                radius = 26f,
+                                center = tip
+                            )
+                            drawCircle(
+                                color = StarlightCyan,
+                                radius = 16f,
+                                center = tip,
+                                style = Stroke(width = 3f)
+                            )
+                        }
+                        val arrowPath = Path().apply {
+                            moveTo(tip.x, tip.y)
+                            lineTo(tip.x, tip.y + 34f)
+                            lineTo(tip.x + 9f, tip.y + 25f)
+                            lineTo(tip.x + 17f, tip.y + 39f)
+                            lineTo(tip.x + 23f, tip.y + 36f)
+                            lineTo(tip.x + 15f, tip.y + 22f)
+                            lineTo(tip.x + 27f, tip.y + 22f)
+                            close()
+                        }
+                        drawPath(
+                            path = arrowPath,
+                            color = if (isCursorFocused) StarlightCyan else Color.White.copy(alpha = 0.72f)
+                        )
+                        drawPath(
+                            path = arrowPath,
+                            color = ObsidianBlack,
+                            style = Stroke(width = 2.5f)
+                        )
+                    }
+                }
+            }
 
             if (showHomeDashboard) {
                 SpeedDialDashboard(
@@ -849,6 +1146,7 @@ fun WebBridgeScreen(
                             dashboardSearchQuery = ""
                         }
                     },
+                    searchFocusRequester = dashboardSearchFocusRequester,
                     shortcuts = shortcuts,
                     onOpenShortcut = { shortcut -> navigateToUrl(shortcut.url) },
                     onLongPressShortcut = { shortcut -> shortcutActionTarget = shortcut },
@@ -859,6 +1157,48 @@ fun WebBridgeScreen(
                 )
             }
         }
+    }
+
+    // Fullscreen HTML5 / YouTube Video Overlay
+    val fsView = customFullscreenView
+    if (fsView != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("web_bridge_fullscreen_overlay")
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(AndroidColor.BLACK)
+                        (fsView.parent as? ViewGroup)?.removeView(fsView)
+                        addView(
+                            fsView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                },
+                update = { container ->
+                    if (fsView.parent !== container) {
+                        (fsView.parent as? ViewGroup)?.removeView(fsView)
+                        container.removeAllViews()
+                        container.addView(
+                            fsView,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
     }
 
     if (showAddShortcutDialog) {
@@ -959,6 +1299,7 @@ private fun SpeedDialDashboard(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
+    searchFocusRequester: FocusRequester,
     shortcuts: List<SpeedDialShortcut>,
     onOpenShortcut: (SpeedDialShortcut) -> Unit,
     onLongPressShortcut: (SpeedDialShortcut) -> Unit,
@@ -1015,6 +1356,7 @@ private fun SpeedDialDashboard(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .focusRequester(searchFocusRequester)
                 .tvFocusable(shape = RoundedCornerShape(16.dp), focusedBorderColor = StarlightCyan)
                 .testTag("speed_dial_search_input")
         )
@@ -1298,6 +1640,65 @@ private fun normalizeUrl(raw: String): String {
 private fun postToMain(webView: WebView, action: () -> Unit) {
     webView.post(action)
 }
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+private const val YOUTUBE_ADBLOCK_JS = """
+(function() {
+  if (window.__nsYtAdBlock) return;
+  window.__nsYtAdBlock = true;
+  var styleId = 'ns-yt-adblock-style';
+  if (!document.getElementById(styleId)) {
+    var st = document.createElement('style');
+    st.id = styleId;
+    st.textContent = [
+      'ytd-ad-slot-renderer',
+      'ytd-banner-promo-renderer',
+      'ytd-promoted-video-renderer',
+      'ytd-promoted-sparkles-web-renderer',
+      'ytd-in-feed-ad-layout-renderer',
+      'ytd-statement-banner-renderer',
+      'ytm-promoted-sparkles-web-renderer',
+      'ytm-companion-ad-renderer',
+      '#masthead-ad',
+      '#player-ads',
+      '.video-ads',
+      '.ytp-ad-overlay-container',
+      '.ytp-ad-image-overlay',
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]'
+    ].join(',') + '{display:none!important;height:0!important;max-height:0!important;overflow:hidden!important;}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+  function sweepAds() {
+    try {
+      var skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[id^="skip-button"]');
+      for (var i = 0; i < skipBtns.length; i++) { skipBtns[i].click(); }
+      var player = document.querySelector('.html5-video-player');
+      var video = document.querySelector('video');
+      if (player && video) {
+        if (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) {
+          if (!video.__nsPrevMuted) { video.__nsPrevMuted = video.muted; }
+          video.muted = true;
+          video.playbackRate = 16;
+          if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
+            video.currentTime = video.duration - 0.05;
+          }
+        } else if (video.playbackRate === 16) {
+          video.playbackRate = 1;
+          if (video.__nsPrevMuted === false) { video.muted = false; }
+          video.__nsPrevMuted = undefined;
+        }
+      }
+    } catch (_) {}
+  }
+  sweepAds();
+  setInterval(sweepAds, 600);
+})();
+"""
 
 private const val STREAM_ERROR_HOOK_JS = """
 (function() {

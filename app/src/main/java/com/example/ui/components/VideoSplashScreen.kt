@@ -217,6 +217,7 @@ fun VideoSplashScreen(
             .background(Color.Black)
             .focusRequester(focusRequester)
             .focusable()
+            .clickable(onClick = onFinished)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.nativeKeyEvent.keyCode) {

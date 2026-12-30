@@ -99,6 +99,7 @@ import com.example.data.model.DownloadStatus
 import com.example.data.model.ExtensionType
 import com.example.data.model.NetStarThemeMode
 import com.example.data.model.NetStarThemePreset
+import com.example.data.model.VideoPlayerEngine
 import com.example.data.network.VpnLauncher
 import com.example.ui.components.AccountTopBarDialog
 import com.example.ui.components.LocalDpadHighlightActive
@@ -452,7 +453,6 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                 }
         ) {
             val useRail = effectiveIsTv || maxWidth >= 600.dp
-            val useTvSplash = effectiveIsTv || maxWidth > maxHeight
 
             Row(modifier = Modifier.fillMaxSize()) {
                 if (useRail && showNavigationChrome) {
@@ -939,6 +939,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     onPlayEpisode = viewModel::playEpisode,
                                     onBack = {
                                         viewModel.clearResolvedStreams()
+                                        viewModel.triggerFocusRestoreForRoute(Routes.HOME)
                                         navController.popBackStack()
                                     },
                                     onToggleWatchlist = { viewModel.toggleWatchlist(media.id) },
@@ -966,10 +967,19 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 settings = uiState.settings,
                                 onBlockedRequest = viewModel::recordBlockedRequest,
                                 onPlayStream = { url, title ->
-                                    viewModel.playDirectOrMagnet(url, title)
+                                    viewModel.playDirectOrMagnet(
+                                        rawUrl = url,
+                                        title = title,
+                                        preferredEngine = VideoPlayerEngine.EXO_PLAYER
+                                    )
                                 },
                                 onPlayStreamWithHeaders = { url, title, headers ->
-                                    viewModel.playDirectOrMagnet(url, title, headers = headers)
+                                    viewModel.playDirectOrMagnet(
+                                        rawUrl = url,
+                                        title = title,
+                                        headers = headers,
+                                        preferredEngine = VideoPlayerEngine.EXO_PLAYER
+                                    )
                                 },
                                 onDownloadStream = { url, title ->
                                     viewModel.startDownload(
@@ -1016,20 +1026,13 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         }
 
         AnimatedVisibility(
-            visible = showVideoSplash,
+            visible = showVideoSplash && effectiveIsTv,
             exit = fadeOut(animationSpec = tween(durationMillis = 320))
         ) {
-            if (useTvSplash) {
-                StaticLogoSplashScreen(
-                    durationMs = 1_100L,
-                    onFinished = { showVideoSplash = false }
-                )
-            } else {
-                VideoSplashScreen(
-                    videoResId = R.raw.splash_mobile,
-                    onFinished = { showVideoSplash = false }
-                )
-            }
+            VideoSplashScreen(
+                videoResId = R.raw.splash_screen_tv,
+                onFinished = { showVideoSplash = false }
+            )
         }
         }
     }
