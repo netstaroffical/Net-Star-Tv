@@ -239,8 +239,39 @@ fun WebBridgeScreen(
         }
     }
 
+    val cursorEnabledState = androidx.compose.runtime.rememberUpdatedState(cursorEnabled)
+    val showHomeDashboardState = androidx.compose.runtime.rememberUpdatedState(showHomeDashboard)
+
     val webView = remember {
-        WebView(context).apply {
+        object : WebView(context) {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                // Only intercept D-pad keys when virtual cursor mode is actively ON.
+                // When cursor mode is OFF (keypad mode), pass every D-pad event straight to WebView/toolbar.
+                if (cursorEnabledState.value) {
+                    return super.dispatchKeyEvent(event)
+                }
+                val isDpadUpDown = event.action == android.view.KeyEvent.ACTION_DOWN &&
+                    event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP
+                if (isDpadUpDown && !showHomeDashboardState.value && scrollY <= 2) {
+                    val handled = super.dispatchKeyEvent(event)
+                    if (!handled) {
+                        toolbarSearchFocusRequester.requestFocus()
+                        return true
+                    }
+                    // Chromium often returns true for DPAD_UP even when focus is already on the top-most element.
+                    // Check the active element position and jump to toolbar only if nothing is above it.
+                    evaluateJavascript(
+                        "(function(){var a=document.activeElement;if(!a||a===document.body||a===document.documentElement)return 'top';var r=a.getBoundingClientRect();return r.top<=24?'top':'ok';})();"
+                    ) { result ->
+                        if (result?.contains("top") == true && scrollY <= 2 && !cursorEnabledState.value) {
+                            toolbarSearchFocusRequester.requestFocus()
+                        }
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             this.settings.javaScriptEnabled = true
             this.settings.domStorageEnabled = true
             this.settings.allowFileAccess = false
@@ -252,6 +283,29 @@ fun WebBridgeScreen(
             this.settings.userAgentString = this.settings.userAgentString + " NetStarBridge/1.0"
             isFocusable = true
             isFocusableInTouchMode = true
+        }
+    }
+
+    fun focusWebViewForKeypad() {
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        webView.post { webView.requestFocus() }
+    }
+
+    fun focusWebContentFromToolbar(): Boolean {
+        if (showHomeDashboard) return false
+        return if (cursorEnabled) {
+            runCatching { webCursorFocusRequester.requestFocus() }.isSuccess
+        } else {
+            focusWebViewForKeypad()
+            true
+        }
+    }
+
+    LaunchedEffect(cursorEnabled, showHomeDashboard) {
+        if (!showHomeDashboard && !cursorEnabled) {
+            delay(40L)
+            focusWebViewForKeypad()
         }
     }
 
@@ -276,6 +330,7 @@ fun WebBridgeScreen(
     }
 
     fun injectYouTubeAdBlockIfNeeded(view: WebView?, url: String?) {
+        view?.evaluateJavascript(KEYPAD_FOCUS_CSS_JS, null)
         if (!settings.adBlockEnabled || url.isNullOrBlank()) return
         if (AdBlockEngine.isYouTubeUrl(url)) {
             view?.evaluateJavascript(YOUTUBE_ADBLOCK_JS, null)
@@ -633,7 +688,14 @@ fun WebBridgeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = if (isTvMode) 2.dp else 4.dp),
+                        .padding(horizontal = 4.dp, vertical = if (isTvMode) 2.dp else 4.dp)
+                        .onPreviewKeyEvent { ev ->
+                            if (!showHomeDashboard && ev.type == KeyEventType.KeyDown &&
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                            ) {
+                                focusWebContentFromToolbar()
+                            } else false
+                        },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -708,8 +770,7 @@ fun WebBridgeScreen(
                                 if (!showHomeDashboard && ev.type == KeyEventType.KeyDown &&
                                     ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                                 ) {
-                                    cursorEnabled = true
-                                    runCatching { webCursorFocusRequester.requestFocus() }.isSuccess
+                                    focusWebContentFromToolbar()
                                 } else false
                             }
                             .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = StarlightCyan, focusedScale = 1.0f)
@@ -718,9 +779,12 @@ fun WebBridgeScreen(
                     if (!showHomeDashboard) {
                         IconButton(
                             onClick = {
-                                cursorEnabled = !cursorEnabled
-                                if (cursorEnabled) {
+                                val next = !cursorEnabled
+                                cursorEnabled = next
+                                if (next) {
                                     runCatching { webCursorFocusRequester.requestFocus() }
+                                } else {
+                                    focusWebViewForKeypad()
                                 }
                             },
                             modifier = Modifier
@@ -729,7 +793,7 @@ fun WebBridgeScreen(
                         ) {
                             Icon(
                                 Icons.Filled.Mouse,
-                                contentDescription = "Toggle TV cursor",
+                                contentDescription = if (cursorEnabled) "Switch to keypad navigation" else "Switch to TV cursor",
                                 tint = if (cursorEnabled) StarlightCyan else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1646,6 +1710,26 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
 }
+
+private const val KEYPAD_FOCUS_CSS_JS = """
+(function() {
+  if (document.getElementById('ns-keypad-focus-style')) return;
+  var st = document.createElement('style');
+  st.id = 'ns-keypad-focus-style';
+  st.textContent = [
+    'a:focus',
+    'button:focus',
+    'input:focus',
+    'select:focus',
+    'textarea:focus',
+    '[role="button"]:focus',
+    '[tabindex]:focus',
+    'a:focus-visible',
+    'button:focus-visible'
+  ].join(',') + '{outline:3px solid #38BDF8 !important;outline-offset:2px !important;box-shadow:0 0 0 4px rgba(56,189,248,0.28) !important;border-radius:4px !important;}';
+  (document.head || document.documentElement).appendChild(st);
+})();
+"""
 
 private const val YOUTUBE_ADBLOCK_JS = """
 (function() {
