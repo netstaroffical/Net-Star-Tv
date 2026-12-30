@@ -79,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -159,6 +160,7 @@ import com.example.ui.components.SourcesAndEngineDialog
 import com.example.ui.components.VideoQualityDialog
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ObsidianBlack
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.border
@@ -279,6 +281,10 @@ fun PlayerScreen(
     var controlsLocked by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    var playerSessionId by remember { mutableIntStateOf(0) }
+    var switchChannelJob by remember { mutableStateOf<Job?>(null) }
+    var isSwitchingChannel by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var retryAttempt by remember { mutableIntStateOf(0) }
     var isAutoRetrying by remember { mutableStateOf(false) }
@@ -339,6 +345,7 @@ fun PlayerScreen(
     val centerForwardFocusRequester = remember { FocusRequester() }
     val centerNextEpFocusRequester = remember { FocusRequester() }
     val seekBarFocusRequester = remember { FocusRequester() }
+    val errorRetryFocusRequester = remember { FocusRequester() }
     val bottomRowState = rememberLazyListState()
 
     val canShowPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null
@@ -393,8 +400,8 @@ fun PlayerScreen(
     }
 
     // Build Media3 ExoPlayer via createClearKeyExoPlayer when activeEngine == EXO_PLAYER
-    val exoPlayer = remember(activeUrl, activeEngine, activeDrmKey, activeDrmType, activeHeaders) {
-        if (activeEngine != VideoPlayerEngine.EXO_PLAYER && !activeRequiresExo) null
+    val exoPlayer = remember(activeUrl, activeEngine, activeDrmKey, activeDrmType, activeHeaders, playerSessionId, isSwitchingChannel) {
+        if (isSwitchingChannel || (activeEngine != VideoPlayerEngine.EXO_PLAYER && !activeRequiresExo)) null
         else {
             createClearKeyExoPlayer(
                 context = context,
@@ -434,8 +441,8 @@ fun PlayerScreen(
     }
 
     // Build LibVLC for normal non-DRM streams and torrents
-    val libVlcHolder = remember(activeUrl, activeEngine, activeRequiresExo, activeHeaders) {
-        if (activeEngine != VideoPlayerEngine.LIB_VLC || activeRequiresExo) null
+    val libVlcHolder = remember(activeUrl, activeEngine, activeRequiresExo, activeHeaders, playerSessionId, isSwitchingChannel) {
+        if (isSwitchingChannel || activeEngine != VideoPlayerEngine.LIB_VLC || activeRequiresExo) null
         else {
             val cleanHeaders = StreamHeaderUtils.sanitizeHeaders(activeHeaders)
             val ua = StreamHeaderUtils.resolveUserAgent(cleanHeaders, NetStarHttpClient.DEFAULT_USER_AGENT)
@@ -525,12 +532,33 @@ fun PlayerScreen(
         if (hideSidebar) {
             showLiveChannelSidebar = false
         }
-        coroutineScope.launch {
-            isBuffering = true
-            errorMessage = null
-            retryAttempt = 0
-            isAutoRetrying = false
-            resumeTargetMs = 0L
+        // Cancel any in-flight channel switch request and immediately tear down the old player & surface
+        switchChannelJob?.cancel()
+        hasRenderedFirstFrame = false
+        isBuffering = true
+        isPlaying = false
+        errorMessage = null
+        retryAttempt = 0
+        isAutoRetrying = false
+        resumeTargetMs = 0L
+        exoPlayer?.let { p ->
+            runCatching {
+                p.stop()
+                p.clearMediaItems()
+                p.clearVideoSurface()
+            }
+        }
+        libVlcHolder?.second?.let { mp ->
+            runCatching {
+                mp.stop()
+                mp.detachViews()
+            }
+        }
+        isSwitchingChannel = true
+        activeChannelId = channel.id
+        activeTitle = channel.name
+        activeSubtitle = "LIVE · ${channel.catalogName.ifBlank { channel.category }} (${channel.quality})"
+        switchChannelJob = coroutineScope.launch {
             onResolveLiveChannel(channel)
                 .onSuccess { resolved ->
                     activeChannelId = channel.id
@@ -544,11 +572,15 @@ fun PlayerScreen(
                     activeDrmType = resolved.drmLicenseType ?: channel.drmLicenseType
                     activeDrmKey = resolved.drmLicenseKey ?: channel.drmLicenseKey
                     activeEngine = VideoPlayerEngine.EXO_PLAYER
+                    hasRenderedFirstFrame = false
+                    playerSessionId++
+                    isSwitchingChannel = false
                     if (!hideSidebar) {
                         sidebarInteractionTick++
                     }
                 }
                 .onFailure { err ->
+                    isSwitchingChannel = false
                     isBuffering = false
                     errorMessage = "Unable to switch to ${channel.name}: ${err.message ?: "no stream found"}"
                 }
@@ -598,12 +630,29 @@ fun PlayerScreen(
 
     fun reloadCurrentPlayback() {
         isBuffering = true
+        hasRenderedFirstFrame = false
         errorMessage = null
         val savedPos = getCurrentPosition()
-        resumeTargetMs = savedPos
+        resumeTargetMs = if (request.isLive) 0L else savedPos
+        // Recreate player cleanly for Live TV so decoder buffers and stale frames are completely discarded
+        if (request.isLive) {
+            exoPlayer?.let { p ->
+                runCatching {
+                    p.stop()
+                    p.clearMediaItems()
+                    p.clearVideoSurface()
+                }
+            }
+            libVlcHolder?.second?.let { mp ->
+                runCatching { mp.stop() }
+            }
+            isSwitchingChannel = false
+            playerSessionId++
+            return
+        }
         exoPlayer?.let {
             it.prepare()
-            if (!request.isLive && savedPos > 1000L) it.seekTo(savedPos)
+            if (savedPos > 1000L) it.seekTo(savedPos)
             it.play()
         }
         libVlcHolder?.second?.let { mp ->
@@ -620,7 +669,26 @@ fun PlayerScreen(
             mp.media = media
             media.release()
             mp.play()
-            if (!request.isLive && savedPos > 1000L) mp.time = savedPos
+            if (savedPos > 1000L) mp.time = savedPos
+        }
+    }
+
+    // Connection / first-frame timeout for Live TV so a broken channel never hangs on a frozen frame or endless spinner
+    LaunchedEffect(activeUrl, activeEngine, playerSessionId, hasRenderedFirstFrame, errorMessage, isAutoRetrying, isSwitchingChannel) {
+        if (request.isLive && !isSwitchingChannel && !hasRenderedFirstFrame && errorMessage == null && !isAutoRetrying) {
+            delay(15_000L)
+            if (!hasRenderedFirstFrame && errorMessage == null && !isSwitchingChannel) {
+                isBuffering = false
+                errorMessage = "Channel timed out while connecting — retry or switch channel"
+            }
+        }
+    }
+
+    // Move D-pad focus to Retry when the error overlay appears
+    LaunchedEffect(errorMessage) {
+        if (errorMessage != null) {
+            delay(60L)
+            runCatching { errorRetryFocusRequester.requestFocus() }
         }
     }
 
@@ -645,6 +713,7 @@ fun PlayerScreen(
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
+            switchChannelJob?.cancel()
             controller?.show(WindowInsetsCompat.Type.systemBars())
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -658,22 +727,37 @@ fun PlayerScreen(
                 isPlaying = playing
             }
 
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                isBuffering = false
+                errorMessage = null
+                isAutoRetrying = false
+                retryAttempt = 0
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    errorMessage = null
-                    isAutoRetrying = false
-                    retryAttempt = 0
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
-                    // After starting fast on <=720p variant, lift the initial cap so ABR can ramp up smoothly to 1080p/4K
-                    if (qualityPreset == VideoQualityPreset.AUTO) {
-                        val currentParams = exoPlayer.trackSelectionParameters
-                        if (currentParams.maxVideoHeight == 720 && currentParams.maxVideoWidth == 1280) {
-                            exoPlayer.trackSelectionParameters = currentParams.buildUpon()
-                                .clearVideoSizeConstraints()
-                                .build()
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> isBuffering = true
+                    Player.STATE_READY -> {
+                        // Keep buffering spinner visible on Live TV until the first frame of the new channel renders
+                        if (!request.isLive || hasRenderedFirstFrame) {
+                            isBuffering = false
+                        }
+                        errorMessage = null
+                        isAutoRetrying = false
+                        retryAttempt = 0
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                        // After starting fast on <=720p variant, lift the initial cap so ABR can ramp up smoothly to 1080p/4K
+                        if (qualityPreset == VideoQualityPreset.AUTO) {
+                            val currentParams = exoPlayer.trackSelectionParameters
+                            if (currentParams.maxVideoHeight == 720 && currentParams.maxVideoWidth == 1280) {
+                                exoPlayer.trackSelectionParameters = currentParams.buildUpon()
+                                    .clearVideoSizeConstraints()
+                                    .build()
+                            }
                         }
                     }
+                    else -> isBuffering = false
                 }
             }
 
@@ -699,8 +783,13 @@ fun PlayerScreen(
         exoPlayer.addListener(listener)
         onDispose {
             onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            runCatching {
+                exoPlayer.removeListener(listener)
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                exoPlayer.clearVideoSurface()
+                exoPlayer.release()
+            }
         }
     }
 
@@ -710,16 +799,29 @@ fun PlayerScreen(
         val (libVlc, mp) = libVlcHolder
         mp.setEventListener { event ->
             when (event.type) {
+                VlcMediaPlayer.Event.Vout -> {
+                    if (event.voutCount > 0) {
+                        hasRenderedFirstFrame = true
+                        isBuffering = false
+                        errorMessage = null
+                    }
+                }
                 VlcMediaPlayer.Event.Playing -> {
                     isPlaying = true
-                    isBuffering = false
+                    if (!request.isLive || hasRenderedFirstFrame) {
+                        isBuffering = false
+                    }
                     errorMessage = null
                     isAutoRetrying = false
                     retryAttempt = 0
                 }
                 VlcMediaPlayer.Event.Paused -> isPlaying = false
                 VlcMediaPlayer.Event.Buffering -> {
-                    isBuffering = event.buffering < 99f
+                    if (event.buffering < 99f) {
+                        isBuffering = true
+                    } else if (!request.isLive || hasRenderedFirstFrame) {
+                        isBuffering = false
+                    }
                 }
                 VlcMediaPlayer.Event.LengthChanged -> {
                     durationMs = event.lengthChanged.coerceAtLeast(0L)
@@ -745,10 +847,13 @@ fun PlayerScreen(
         }
         onDispose {
             onSaveProgress(mp.time.coerceAtLeast(0L), mp.length.coerceAtLeast(0L))
-            mp.stop()
-            mp.detachViews()
-            mp.release()
-            libVlc.release()
+            runCatching {
+                mp.setEventListener(null)
+                mp.stop()
+                mp.detachViews()
+                mp.release()
+                libVlc.release()
+            }
         }
     }
 
@@ -1195,64 +1300,79 @@ fun PlayerScreen(
                 }
             }
     ) {
-        // Video Rendering Surface (ExoPlayer or LibVLC) with smooth pinch scaling
+        // Video Rendering Surface (ExoPlayer or LibVLC) keyed to player instance so old frozen frames are never retained
         if (exoPlayer != null) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = false
-                        keepScreenOn = true
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
-                update = { view ->
-                    view.resizeMode = when (aspectMode) {
-                        AspectRatioMode.FIT, AspectRatioMode.RATIO_16_9, AspectRatioMode.RATIO_4_3 ->
-                            AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        AspectRatioMode.FILL, AspectRatioMode.STRETCH ->
-                            AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        AspectRatioMode.ZOOM ->
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = pinchZoomScale,
-                        scaleY = pinchZoomScale
-                    )
-            )
-        } else if (libVlcHolder != null) {
-            AndroidView(
-                factory = { ctx ->
-                    VLCVideoLayout(ctx).apply {
-                        keepScreenOn = true
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        libVlcHolder.second.attachViews(this, null, false, false)
-                        libVlcHolder.second.play()
-                        if (resumeTargetMs > 0L && !request.isLive) {
-                            libVlcHolder.second.time = resumeTargetMs
+            key(exoPlayer) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            setShutterBackgroundColor(android.graphics.Color.BLACK)
+                            player = exoPlayer
+                            useController = false
+                            keepScreenOn = true
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                         }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = pinchZoomScale,
-                        scaleY = pinchZoomScale
-                    )
-            )
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
+                        }
+                        view.resizeMode = when (aspectMode) {
+                            AspectRatioMode.FIT, AspectRatioMode.RATIO_16_9, AspectRatioMode.RATIO_4_3 ->
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            AspectRatioMode.FILL, AspectRatioMode.STRETCH ->
+                                AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            AspectRatioMode.ZOOM ->
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        }
+                    },
+                    onRelease = { view ->
+                        view.player = null
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = pinchZoomScale,
+                            scaleY = pinchZoomScale
+                        )
+                )
+            }
+        } else if (libVlcHolder != null) {
+            key(libVlcHolder) {
+                AndroidView(
+                    factory = { ctx ->
+                        VLCVideoLayout(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            keepScreenOn = true
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            libVlcHolder.second.attachViews(this, null, false, false)
+                            libVlcHolder.second.play()
+                            if (resumeTargetMs > 0L && !request.isLive) {
+                                libVlcHolder.second.time = resumeTargetMs
+                            }
+                        }
+                    },
+                    onRelease = {
+                        runCatching { libVlcHolder.second.detachViews() }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = pinchZoomScale,
+                            scaleY = pinchZoomScale
+                        )
+                )
+            }
         }
 
         // Dedicated Gesture Surface (above video surface, below overlay controls buttons):
@@ -1369,8 +1489,8 @@ fun PlayerScreen(
             }
         }
 
-        // Buffering / Low-Network Auto-Retry Indicator
-        if ((isBuffering || isAutoRetrying) && errorMessage == null) {
+        // Buffering / Connecting / Low-Network Auto-Retry Indicator (stays visible until first frame renders on Live TV)
+        if ((isBuffering || isAutoRetrying || isSwitchingChannel || (request.isLive && !hasRenderedFirstFrame)) && errorMessage == null) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.align(Alignment.Center)
@@ -1435,6 +1555,7 @@ fun PlayerScreen(
                                 reloadCurrentPlayback()
                             },
                             modifier = Modifier
+                                .focusRequester(errorRetryFocusRequester)
                                 .tvFocusable(shape = RoundedCornerShape(12.dp))
                                 .testTag("player_error_retry_button")
                         ) {
@@ -1442,7 +1563,20 @@ fun PlayerScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Retry")
                         }
-                        if (nextAvailableSource != null) {
+                        if (request.isLive && liveChannels.size > 1) {
+                            val curIdx = liveChannels.indexOfFirst { it.id == activeChannelId }
+                            val nextChannel = liveChannels.getOrNull(if (curIdx >= 0) (curIdx + 1) % liveChannels.size else 0)
+                            if (nextChannel != null && nextChannel.id != activeChannelId) {
+                                Button(
+                                    onClick = { switchToLiveChannel(nextChannel, hideSidebar = true) },
+                                    modifier = Modifier
+                                        .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                        .testTag("player_error_next_channel_button")
+                                ) {
+                                    Text("Next Channel")
+                                }
+                            }
+                        } else if (nextAvailableSource != null) {
                             Button(
                                 onClick = { switchToSource(nextAvailableSource) },
                                 modifier = Modifier

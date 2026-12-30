@@ -107,6 +107,7 @@ fun SettingsScreen(
     onPreferredEngineChange: (VideoPlayerEngine) -> Unit,
     onHwDecoderChange: (Boolean) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
+    onForceTvModeChange: (Boolean) -> Unit = {},
     onClearContinueWatching: () -> Unit
 ) {
     var dohInput by remember(settings.dohProviderUrl) { mutableStateOf(settings.dohProviderUrl) }
@@ -615,6 +616,13 @@ fun SettingsScreen(
                     SettingToggleRow("Hardware Video Decoder", "Recommended for 4K / HDR efficiency", settings.preferHardwareDecoder, onHwDecoderChange)
                     SettingToggleRow("Auto-Play Next Episode", "Continue smoothly through web series", settings.autoPlayNext, onAutoPlayNextChange)
                     SettingToggleRow("Wi-Fi Only Downloads", "Avoid mobile data for large files", settings.wifiOnlyDownloads, onWifiOnlyChange)
+                    SettingToggleRow(
+                        title = "Force TV Mode",
+                        subtitle = "Preview Android TV left sidebar, D-pad focus rings & TV player overlays on mobile",
+                        checked = settings.forceTvMode,
+                        onCheckedChange = onForceTvModeChange,
+                        switchTestTag = "settings_force_tv_mode_toggle"
+                    )
                 }
             }
         }
@@ -752,16 +760,24 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String? = null
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusable(shape = RoundedCornerShape(12.dp), focusedScale = 1.01f)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
+        )
     }
 }

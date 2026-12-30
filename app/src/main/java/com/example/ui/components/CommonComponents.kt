@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,20 +51,40 @@ import com.example.ui.theme.StarlightCyan
 import com.example.ui.theme.StellarViolet
 import java.util.Locale
 
+/** True on Android TV hardware or when "Force TV Mode" is enabled in Settings. */
+val LocalIsTvMode = compositionLocalOf { false }
+
+/** True whenever TV mode is active OR the user recently pressed a D-pad/remote key on mobile. */
+val LocalDpadHighlightActive = compositionLocalOf { false }
+
 fun Modifier.tvFocusable(
     shape: Shape = RoundedCornerShape(14.dp),
     focusedBorderColor: Color? = null,
     focusedScale: Float = 1.03f
 ): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
+    val isTv = LocalIsTvMode.current
+    val highlightStrong = isTv || LocalDpadHighlightActive.current
     val resolvedColor = focusedBorderColor ?: MaterialTheme.colorScheme.primary
+    val borderWidth = if (isFocused) (if (highlightStrong) 3.dp else 2.5.dp) else 0.dp
+    val scale = if (isFocused) focusedScale else 1f
     this
         .graphicsLayer {
-            scaleX = if (isFocused) focusedScale else 1f
-            scaleY = if (isFocused) focusedScale else 1f
+            scaleX = scale
+            scaleY = scale
         }
+        .then(
+            if (isFocused && highlightStrong) {
+                Modifier.shadow(
+                    elevation = 10.dp,
+                    shape = shape,
+                    ambientColor = resolvedColor,
+                    spotColor = resolvedColor
+                )
+            } else Modifier
+        )
         .border(
-            width = if (isFocused) 2.5.dp else 0.dp,
+            width = borderWidth,
             color = if (isFocused) resolvedColor else Color.Transparent,
             shape = shape
         )
@@ -70,14 +92,15 @@ fun Modifier.tvFocusable(
 }
 
 /**
- * Circular crisp focus ring specifically for IconButton controls (Favorite, Delete, Back, etc.)
+ * Circular crisp focus ring specifically for IconButton controls (Favorite, Delete, Back, Download, etc.)
  * on Android TV / Fire TV remotes without introducing a competing focus node.
  */
 fun Modifier.tvIconFocusRing(
     focusedBorderColor: Color? = null,
-    focusedScale: Float = 1.12f
+    focusedScale: Float = 1.14f
 ): Modifier = composed {
     var isFocused by remember { mutableStateOf(false) }
+    val highlightStrong = LocalIsTvMode.current || LocalDpadHighlightActive.current
     val resolvedColor = focusedBorderColor ?: MaterialTheme.colorScheme.primary
     this
         .graphicsLayer {
@@ -85,12 +108,12 @@ fun Modifier.tvIconFocusRing(
             scaleY = if (isFocused) focusedScale else 1f
         }
         .border(
-            width = if (isFocused) 2.5.dp else 0.dp,
+            width = if (isFocused) (if (highlightStrong) 3.dp else 2.5.dp) else 0.dp,
             color = if (isFocused) resolvedColor else Color.Transparent,
             shape = CircleShape
         )
         .background(
-            color = if (isFocused) resolvedColor.copy(alpha = 0.16f) else Color.Transparent,
+            color = if (isFocused) resolvedColor.copy(alpha = if (highlightStrong) 0.24f else 0.18f) else Color.Transparent,
             shape = CircleShape
         )
         .onFocusChanged { isFocused = it.hasFocus || it.isFocused }

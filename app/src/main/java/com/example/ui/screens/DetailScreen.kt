@@ -55,6 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -661,23 +664,37 @@ private fun SourceRowCard(
     onDownload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val infoFocusRequester = remember(source.id) { FocusRequester() }
+    val downloadFocusRequester = remember(source.id) { FocusRequester() }
+    val playFocusRequester = remember(source.id) { FocusRequester() }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .tvFocusable(shape = RoundedCornerShape(14.dp))
-            .clickable(onClick = onPlay)
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // Independently focusable info/play region (no parent focus trap blocking Download icon!)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .focusRequester(infoFocusRequester)
+                    .focusProperties {
+                        right = if (source.isDownloadable) downloadFocusRequester else playFocusRequester
+                    }
+                    .tvFocusable(shape = RoundedCornerShape(10.dp), focusedScale = 1.01f)
+                    .clickable(onClick = onPlay)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("source_info_${source.id}")
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -699,7 +716,17 @@ private fun SourceRowCard(
                 )
             }
             if (source.isDownloadable) {
-                IconButton(onClick = onDownload) {
+                IconButton(
+                    onClick = onDownload,
+                    modifier = Modifier
+                        .focusRequester(downloadFocusRequester)
+                        .focusProperties {
+                            left = infoFocusRequester
+                            right = playFocusRequester
+                        }
+                        .tvIconFocusRing(focusedBorderColor = StarlightCyan, focusedScale = 1.18f)
+                        .testTag("source_download_${source.id}")
+                ) {
                     Icon(
                         Icons.Filled.Download,
                         contentDescription = "Download ${source.label}",
@@ -707,7 +734,16 @@ private fun SourceRowCard(
                     )
                 }
             }
-            IconButton(onClick = onPlay, modifier = Modifier.tvIconFocusRing()) {
+            IconButton(
+                onClick = onPlay,
+                modifier = Modifier
+                    .focusRequester(playFocusRequester)
+                    .focusProperties {
+                        left = if (source.isDownloadable) downloadFocusRequester else infoFocusRequester
+                    }
+                    .tvIconFocusRing(focusedScale = 1.18f)
+                    .testTag("source_play_${source.id}")
+            ) {
                 Icon(
                     Icons.Filled.PlayArrow,
                     contentDescription = "Play ${source.label}",

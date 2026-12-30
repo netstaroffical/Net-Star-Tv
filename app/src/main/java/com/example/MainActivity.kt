@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ChildCare
@@ -61,15 +63,23 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -91,10 +101,14 @@ import com.example.data.model.NetStarThemeMode
 import com.example.data.model.NetStarThemePreset
 import com.example.data.network.VpnLauncher
 import com.example.ui.components.AccountTopBarDialog
+import com.example.ui.components.LocalDpadHighlightActive
+import com.example.ui.components.LocalIsTvMode
 import com.example.ui.components.MagnetBridgeDialog
 import com.example.ui.components.QuickPlayDialog
 import com.example.ui.components.StaticLogoSplashScreen
 import com.example.ui.components.VideoSplashScreen
+import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DownloadsScreen
@@ -229,6 +243,17 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val isTelevision = remember(context) {
         val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+    val effectiveIsTv = isTelevision || uiState.settings.forceTvMode
+    var dpadHighlightActive by remember { mutableStateOf(false) }
+    var dpadKeyTick by remember { mutableIntStateOf(0) }
+    val activeRailTabFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(dpadKeyTick, effectiveIsTv) {
+        if (!effectiveIsTv && dpadHighlightActive) {
+            delay(10_000L)
+            dpadHighlightActive = false
+        }
     }
 
     // Auto-reload on app resume (throttled inside ViewModel) for both TV and mobile
@@ -394,66 +419,106 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         )
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+    CompositionLocalProvider(
+        LocalIsTvMode provides effectiveIsTv,
+        LocalDpadHighlightActive provides (effectiveIsTv || dpadHighlightActive)
     ) {
-        val useRail = isTelevision || maxWidth >= 600.dp
-        val useTvSplash = isTelevision || maxWidth > maxHeight
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useRail && showNavigationChrome) {
-                NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    header = {
-                        IconButton(
-                            onClick = { showAccountDialog = true },
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .testTag("rail_account_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AccountCircle,
-                                contentDescription = "Account",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        when (keyEvent.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP,
+                            KeyEvent.KEYCODE_DPAD_DOWN,
+                            KeyEvent.KEYCODE_DPAD_LEFT,
+                            KeyEvent.KEYCODE_DPAD_RIGHT,
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER -> {
+                                dpadHighlightActive = true
+                                dpadKeyTick++
+                            }
                         }
                     }
-                ) {
-                    tvSideTabs.forEach { tab ->
-                        val selected = currentRoute == tab.route
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                TabIconWithBadge(
-                                    tab = tab,
-                                    selected = selected,
-                                    badgeCount = if (tab.route == Routes.DOWNLOADS) activeDownloadCount else 0
-                                )
-                            },
-                            label = { Text(tab.label, maxLines = 1) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            modifier = Modifier.testTag("nav_${tab.route}")
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
+                    false
                 }
-            }
+        ) {
+            val useRail = effectiveIsTv || maxWidth >= 600.dp
+            val useTvSplash = effectiveIsTv || maxWidth > maxHeight
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail && showNavigationChrome) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        header = {
+                            IconButton(
+                                onClick = { showAccountDialog = true },
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown &&
+                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                            currentRoute != null
+                                        ) {
+                                            viewModel.triggerFocusRestoreForRoute(currentRoute)
+                                        } else false
+                                    }
+                                    .tvIconFocusRing()
+                                    .testTag("rail_account_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountCircle,
+                                    contentDescription = "Account",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    ) {
+                        tvSideTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        selected = selected,
+                                        badgeCount = if (tab.route == Routes.DOWNLOADS) activeDownloadCount else 0
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .then(if (selected) Modifier.focusRequester(activeRailTabFocusRequester) else Modifier)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown &&
+                                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                            currentRoute != null
+                                        ) {
+                                            viewModel.triggerFocusRestoreForRoute(currentRoute)
+                                        } else false
+                                    }
+                                    .tvFocusable(shape = RoundedCornerShape(14.dp), focusedScale = 1.04f)
+                                    .testTag("nav_${tab.route}")
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
 
             Scaffold(
                 modifier = Modifier.weight(1f),
@@ -514,6 +579,15 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = if (currentRoute == Routes.PLAYER) 0.dp else innerPadding.calculateBottomPadding())
+                        .onKeyEvent { keyEvent ->
+                            // Bubble-phase: only runs if the focused child / row did NOT move focus further left
+                            if (useRail && showNavigationChrome &&
+                                keyEvent.type == KeyEventType.KeyDown &&
+                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                            ) {
+                                runCatching { activeRailTabFocusRequester.requestFocus() }.isSuccess
+                            } else false
+                        }
                 ) {
                     NavHost(
                         navController = navController,
@@ -697,7 +771,15 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.openWebBridge()
                                     navController.navigate(Routes.WEB_BRIDGE)
                                 },
-                                onOpenQuickPlay = { showQuickPlayDialog = true }
+                                onOpenQuickPlay = { showQuickPlayDialog = true },
+                                sidebarFocusRequester = if (useRail) activeRailTabFocusRequester else null,
+                                restoreFocusItemId = pendingFocusRestore?.takeIf { it.route == Routes.EXPLORE }?.itemId,
+                                onRememberFocused = { itemId ->
+                                    viewModel.saveFocusedTarget(Routes.EXPLORE, itemId)
+                                },
+                                onFocusRestored = { itemId ->
+                                    viewModel.consumeFocusRestore(Routes.EXPLORE, itemId)
+                                }
                             )
                         }
 
@@ -742,6 +824,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onPreferredEngineChange = viewModel::setPreferredPlayerEngine,
                                 onHwDecoderChange = viewModel::setPreferHardwareDecoder,
                                 onWifiOnlyChange = viewModel::setWifiOnlyDownloads,
+                                onForceTvModeChange = viewModel::setForceTvMode,
                                 onClearContinueWatching = viewModel::clearAllContinueWatching
                             )
                         }
@@ -862,6 +945,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                     onFinished = { showVideoSplash = false }
                 )
             }
+        }
         }
     }
 }

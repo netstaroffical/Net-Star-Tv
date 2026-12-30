@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,10 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.data.local.ExtensionEntity
 import com.example.data.model.ExtensionType
 import com.example.ui.components.FormatBadge
@@ -79,9 +85,22 @@ fun ExploreScreen(
     onToggleExtension: (id: String, enabled: Boolean) -> Unit,
     onDeleteExtension: (id: String) -> Unit,
     onOpenWebBridge: () -> Unit,
-    onOpenQuickPlay: () -> Unit
+    onOpenQuickPlay: () -> Unit,
+    sidebarFocusRequester: FocusRequester? = null,
+    restoreFocusItemId: String? = null,
+    onRememberFocused: (itemId: String) -> Unit = {},
+    onFocusRestored: (itemId: String) -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    val restoreFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(restoreFocusItemId) {
+        if (restoreFocusItemId != null) {
+            delay(80L)
+            runCatching { restoreFocusRequester.requestFocus() }
+            onFocusRestored(restoreFocusItemId)
+        }
+    }
 
     if (showAddDialog) {
         AddExtensionDialog(
@@ -124,7 +143,16 @@ fun ExploreScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onSyncAll, modifier = Modifier.tvIconFocusRing()) {
+                        IconButton(
+                            onClick = onSyncAll,
+                            modifier = Modifier
+                                .then(if (restoreFocusItemId == "explore_sync_all") Modifier.focusRequester(restoreFocusRequester) else Modifier)
+                                .focusProperties {
+                                    if (sidebarFocusRequester != null) left = sidebarFocusRequester
+                                }
+                                .onFocusChanged { if (it.isFocused) onRememberFocused("explore_sync_all") }
+                                .tvIconFocusRing()
+                        ) {
                             if (isSyncing) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
@@ -164,6 +192,11 @@ fun ExploreScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
+                        .then(if (restoreFocusItemId == "explore_web_bridge") Modifier.focusRequester(restoreFocusRequester) else Modifier)
+                        .focusProperties {
+                            if (sidebarFocusRequester != null) left = sidebarFocusRequester
+                        }
+                        .onFocusChanged { if (it.isFocused) onRememberFocused("explore_web_bridge") }
                         .tvFocusable(shape = RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenWebBridge)
                         .testTag("open_web_extractor_card")
@@ -210,6 +243,8 @@ fun ExploreScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
+                        .then(if (restoreFocusItemId == "explore_torrent_url") Modifier.focusRequester(restoreFocusRequester) else Modifier)
+                        .onFocusChanged { if (it.isFocused) onRememberFocused("explore_torrent_url") }
                         .tvFocusable(shape = RoundedCornerShape(18.dp), focusedBorderColor = StellarViolet)
                         .clickable(onClick = onOpenQuickPlay)
                         .testTag("open_torrent_bridge_card")
@@ -291,6 +326,9 @@ fun ExploreScreen(
                 onDelete = if (!ext.id.startsWith("ext_builtin_")) {
                     { onDeleteExtension(ext.id) }
                 } else null,
+                sidebarFocusRequester = sidebarFocusRequester,
+                restoreFocusRequester = if (restoreFocusItemId == ext.id) restoreFocusRequester else null,
+                onFocused = { onRememberFocused(ext.id) },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
             )
         }
@@ -329,15 +367,20 @@ private fun ExtensionRowCard(
     onToggle: (Boolean) -> Unit,
     onSync: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    sidebarFocusRequester: FocusRequester? = null,
+    restoreFocusRequester: FocusRequester? = null,
+    onFocused: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val switchFR = remember(extension.id) { FocusRequester() }
+    val syncFR = remember(extension.id) { FocusRequester() }
+    val deleteFR = remember(extension.id) { FocusRequester() }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .fillMaxWidth()
-            .tvFocusable(shape = RoundedCornerShape(16.dp))
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -374,7 +417,16 @@ private fun ExtensionRowCard(
                 }
                 Switch(
                     checked = extension.isEnabled,
-                    onCheckedChange = onToggle
+                    onCheckedChange = onToggle,
+                    modifier = Modifier
+                        .focusRequester(restoreFocusRequester ?: switchFR)
+                        .focusProperties {
+                            if (sidebarFocusRequester != null) left = sidebarFocusRequester
+                            if (onSync != null) down = syncFR else if (onDelete != null) down = deleteFR
+                        }
+                        .onFocusChanged { if (it.isFocused) onFocused() }
+                        .tvFocusable(shape = RoundedCornerShape(24.dp), focusedScale = 1.08f)
+                        .testTag("addon_toggle_${extension.id}")
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -403,7 +455,16 @@ private fun ExtensionRowCard(
                     if (onSync != null) {
                         IconButton(
                             onClick = onSync,
-                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                            modifier = Modifier
+                                .focusRequester(syncFR)
+                                .focusProperties {
+                                    if (sidebarFocusRequester != null) left = sidebarFocusRequester
+                                    if (onDelete != null) right = deleteFR
+                                    up = restoreFocusRequester ?: switchFR
+                                }
+                                .onFocusChanged { if (it.isFocused) onFocused() }
+                                .tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                                .testTag("addon_sync_${extension.id}")
                         ) {
                             Icon(
                                 Icons.Filled.Refresh,
@@ -416,7 +477,19 @@ private fun ExtensionRowCard(
                     if (onDelete != null) {
                         IconButton(
                             onClick = onDelete,
-                            modifier = Modifier.tvIconFocusRing(focusedBorderColor = MaterialTheme.colorScheme.error)
+                            modifier = Modifier
+                                .focusRequester(deleteFR)
+                                .focusProperties {
+                                    left = when {
+                                        onSync != null -> syncFR
+                                        sidebarFocusRequester != null -> sidebarFocusRequester
+                                        else -> FocusRequester.Default
+                                    }
+                                    up = restoreFocusRequester ?: switchFR
+                                }
+                                .onFocusChanged { if (it.isFocused) onFocused() }
+                                .tvIconFocusRing(focusedBorderColor = MaterialTheme.colorScheme.error)
+                                .testTag("addon_delete_${extension.id}")
                         ) {
                             Icon(
                                 Icons.Filled.DeleteOutline,

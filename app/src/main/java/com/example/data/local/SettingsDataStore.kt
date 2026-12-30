@@ -54,6 +54,7 @@ class SettingsDataStore(private val context: Context) {
         val PROFILES_JSON = stringPreferencesKey("profiles_json")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        val FORCE_TV_MODE = booleanPreferencesKey("force_tv_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.netStarDataStore.data.map { prefs ->
@@ -90,7 +91,8 @@ class SettingsDataStore(private val context: Context) {
             defaultAudioBoostPercent = prefs[Keys.DEFAULT_AUDIO_BOOST]?.toIntOrNull()?.coerceIn(100, 200) ?: 100,
             profiles = profiles,
             activeProfileId = activeId,
-            homeSectionOrder = parseStringList(prefs[Keys.HOME_SECTION_ORDER])
+            homeSectionOrder = parseStringList(prefs[Keys.HOME_SECTION_ORDER]),
+            forceTvMode = prefs[Keys.FORCE_TV_MODE] ?: false
         )
     }
 
@@ -217,6 +219,10 @@ class SettingsDataStore(private val context: Context) {
             if (key.isNotBlank()) arr.put(key)
         }
         context.netStarDataStore.edit { it[Keys.HOME_SECTION_ORDER] = arr.toString() }
+    }
+
+    suspend fun setForceTvMode(enabled: Boolean) {
+        context.netStarDataStore.edit { it[Keys.FORCE_TV_MODE] = enabled }
     }
 
     private fun parseStringList(rawJson: String?): List<String> {

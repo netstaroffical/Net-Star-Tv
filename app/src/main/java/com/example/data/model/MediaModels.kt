@@ -652,7 +652,8 @@ data class AppSettings(
     val defaultAudioBoostPercent: Int = 100,
     val profiles: List<UserProfile> = listOf(UserProfile(id = "default_profile", name = "Net Star Viewer")),
     val activeProfileId: String = "default_profile",
-    val homeSectionOrder: List<String> = emptyList()
+    val homeSectionOrder: List<String> = emptyList(),
+    val forceTvMode: Boolean = false
 ) {
     val activeProfile: UserProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()

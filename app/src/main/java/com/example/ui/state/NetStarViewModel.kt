@@ -120,6 +120,8 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     private val _lastFocusedTarget = MutableStateFlow<LastFocusedTarget?>(null)
     val lastFocusedTarget: StateFlow<LastFocusedTarget?> = _lastFocusedTarget.asStateFlow()
 
+    private val _lastFocusedByRoute = mutableMapOf<String, LastFocusedTarget>()
+
     private val _pendingFocusRestore = MutableStateFlow<LastFocusedTarget?>(null)
     val pendingFocusRestore: StateFlow<LastFocusedTarget?> = _pendingFocusRestore.asStateFlow()
 
@@ -514,11 +516,21 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveFocusedTarget(route: String, itemId: String, rowKey: String? = null) {
-        _lastFocusedTarget.value = LastFocusedTarget(route = route, itemId = itemId, rowKey = rowKey)
+        val target = LastFocusedTarget(route = route, itemId = itemId, rowKey = rowKey)
+        _lastFocusedTarget.value = target
+        _lastFocusedByRoute[route] = target
     }
+
+    fun getLastFocusedForRoute(route: String): LastFocusedTarget? = _lastFocusedByRoute[route]
 
     fun triggerFocusRestoreOnPlayerExit() {
         _pendingFocusRestore.value = _lastFocusedTarget.value
+    }
+
+    fun triggerFocusRestoreForRoute(route: String): Boolean {
+        val saved = _lastFocusedByRoute[route] ?: return false
+        _pendingFocusRestore.value = saved
+        return true
     }
 
     fun consumeFocusRestore(route: String, itemId: String) {
@@ -1102,6 +1114,16 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.settingsStore.setHomeSectionOrder(emptyList())
             emitFeedback("Home section order reset")
+        }
+    }
+
+    fun setForceTvMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setForceTvMode(enabled)
+            emitFeedback(
+                if (enabled) "Force TV Mode ON — sidebar & D-pad focus rings active"
+                else "Force TV Mode OFF — normal mobile layout"
+            )
         }
     }
 
