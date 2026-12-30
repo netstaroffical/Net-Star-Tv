@@ -28,12 +28,21 @@ interface NetStarDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addToWatchlist(entry: WatchlistEntity)
 
+    @Query("SELECT * FROM watchlist ORDER BY addedAt DESC")
+    suspend fun getAllWatchlistEntities(): List<WatchlistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchlistAll(entries: List<WatchlistEntity>)
+
     @Query("DELETE FROM watchlist WHERE mediaId = :mediaId")
     suspend fun removeFromWatchlist(mediaId: String)
 
     // Live TV Channels
     @Query("SELECT * FROM live_channels ORDER BY isFavorite DESC, catalogName ASC, name ASC")
     fun observeLiveChannels(): Flow<List<LiveChannelEntity>>
+
+    @Query("SELECT * FROM live_channels")
+    suspend fun getAllLiveChannels(): List<LiveChannelEntity>
 
     @Query("SELECT id FROM live_channels WHERE isFavorite = 1")
     suspend fun getFavoriteLiveChannelIds(): List<String>
@@ -59,6 +68,9 @@ interface NetStarDao {
     // Extensions & Bridges
     @Query("SELECT * FROM extensions ORDER BY isEnabled DESC, name ASC")
     fun observeExtensions(): Flow<List<ExtensionEntity>>
+
+    @Query("SELECT * FROM extensions")
+    suspend fun getAllExtensions(): List<ExtensionEntity>
 
     @Query("SELECT * FROM extensions WHERE isEnabled = 1")
     suspend fun getEnabledExtensions(): List<ExtensionEntity>
@@ -109,6 +121,9 @@ interface NetStarDao {
     // Custom & Stremio Addon Media
     @Query("SELECT * FROM custom_media ORDER BY catalogName ASC, addedAt DESC")
     fun observeCustomMedia(): Flow<List<CustomMediaEntity>>
+
+    @Query("SELECT * FROM custom_media")
+    suspend fun getAllCustomMedia(): List<CustomMediaEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCustomMedia(item: CustomMediaEntity)

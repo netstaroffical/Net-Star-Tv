@@ -46,8 +46,13 @@ fun QuickPlayDialog(
 ) {
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
-    val detected = remember(url) {
-        if (url.isBlank()) null else StreamFormat.detect(url)
+    val trimmedUrl = url.trim()
+    val isMagnet = trimmedUrl.startsWith("magnet:", ignoreCase = true)
+    val isValidHttp = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+        trimmedUrl.startsWith("https://", ignoreCase = true) ||
+        trimmedUrl.startsWith("rtsp://", ignoreCase = true)
+    val detected = remember(trimmedUrl) {
+        if (trimmedUrl.isBlank() || isMagnet) null else StreamFormat.detect(trimmedUrl)
     }
 
     AlertDialog(
@@ -59,26 +64,32 @@ fun QuickPlayDialog(
                 tint = MaterialTheme.colorScheme.primary
             )
         },
-        title = { Text("Play Stream / Magnet") },
+        title = { Text("Play URL") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Supports HLS (.m3u8), DASH (.mpd), MP4, MKV, WebM, MOV, AVI, TS, RTSP, and magnet: links.",
+                    text = "Play direct HTTP/HTTPS video links including HLS (.m3u8), DASH (.mpd), MP4, MKV, WebM, MOV, AVI, and TS.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Stream URL or magnet:? link") },
-                    placeholder = { Text("https://... or magnet:?xt=urn:btih:...") },
+                    label = { Text("Direct Video URL") },
+                    placeholder = { Text("https://example.com/video.mp4 or .m3u8") },
+                    isError = isMagnet || (trimmedUrl.isNotBlank() && !isValidHttp),
+                    supportingText = when {
+                        isMagnet -> ({ Text("Only direct HTTP/HTTPS video URLs are supported.") })
+                        trimmedUrl.isNotBlank() && !isValidHttp -> ({ Text("Enter a valid http:// or https:// stream URL.") })
+                        else -> null
+                    },
                     singleLine = false,
                     maxLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("quick_play_url_input")
                 )
-                if (detected != null) {
+                if (detected != null && isValidHttp) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -90,7 +101,7 @@ fun QuickPlayDialog(
                         )
                         FormatBadge(
                             text = detected.badge,
-                            contentColor = if (detected == StreamFormat.MAGNET) StellarViolet else MaterialTheme.colorScheme.primary
+                            contentColor = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -105,17 +116,22 @@ fun QuickPlayDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onPlayUrl(url.trim(), title.trim()) },
-                enabled = url.isNotBlank(),
-                modifier = Modifier.testTag("quick_play_submit")
+                onClick = { onPlayUrl(trimmedUrl, title.trim()) },
+                enabled = isValidHttp && !isMagnet,
+                modifier = Modifier
+                    .tvFocusable(shape = RoundedCornerShape(999.dp))
+                    .testTag("quick_play_submit")
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Launch")
+                Text("Play")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusable(shape = RoundedCornerShape(999.dp))
+            ) {
                 Text("Cancel")
             }
         }

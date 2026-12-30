@@ -95,8 +95,10 @@ fun DetailScreen(
     resolvedSeriesDescription: String? = null,
     resolvedSeriesEpisodes: List<EpisodeItem> = emptyList(),
     isLoadingEpisodes: Boolean = false,
+    seriesMetadataError: String? = null,
     resolvingEpisodeId: String? = null,
     onLoadAddonStreams: (MediaItem) -> Unit,
+    onRetrySeriesMetadata: () -> Unit = { onLoadAddonStreams(item) },
     onPlayEpisode: (MediaItem, EpisodeItem, VideoPlayerEngine) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     onToggleWatchlist: () -> Unit,
@@ -432,6 +434,46 @@ fun DetailScreen(
                     ) {
                         CircularProgressIndicator(strokeWidth = 2.dp, color = StarlightCyan, modifier = Modifier.size(20.dp))
                         Text("Loading web series episodes...", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            } else if (allEpisodes.isEmpty() && seriesMetadataError != null) {
+                item(key = "episodes_error_retry") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("series_metadata_error_card")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "AIOMetadata unavailable",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = seriesMetadataError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = onRetrySeriesMetadata,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .tvFocusable(shape = RoundedCornerShape(10.dp), focusedBorderColor = StarlightCyan)
+                                    .testTag("series_metadata_retry_button")
+                            ) {
+                                Text("Retry")
+                            }
+                        }
                     }
                 }
             }

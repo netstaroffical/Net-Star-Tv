@@ -105,8 +105,22 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     private val _isLoadingEpisodes = MutableStateFlow(false)
     val isLoadingEpisodes: StateFlow<Boolean> = _isLoadingEpisodes.asStateFlow()
 
+    private val _seriesMetadataError = MutableStateFlow<String?>(null)
+    val seriesMetadataError: StateFlow<String?> = _seriesMetadataError.asStateFlow()
+
     private val _resolvingEpisodeId = MutableStateFlow<String?>(null)
     val resolvingEpisodeId: StateFlow<String?> = _resolvingEpisodeId.asStateFlow()
+
+    private val _globalSearchResults = MutableStateFlow<List<MediaItem>>(emptyList())
+    val globalSearchResults: StateFlow<List<MediaItem>> = _globalSearchResults.asStateFlow()
+
+    private val _isGlobalSearching = MutableStateFlow(false)
+    val isGlobalSearching: StateFlow<Boolean> = _isGlobalSearching.asStateFlow()
+
+    private val _globalSearchErrorCount = MutableStateFlow(0)
+    val globalSearchErrorCount: StateFlow<Int> = _globalSearchErrorCount.asStateFlow()
+
+    private var globalSearchJob: kotlinx.coroutines.Job? = null
 
     private val _lastSyncedAtMs = MutableStateFlow(0L)
     val lastSyncedAtMs: StateFlow<Long> = _lastSyncedAtMs.asStateFlow()
@@ -116,6 +130,12 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     private val _exhaustedRows = MutableStateFlow<Set<String>>(emptySet())
     val exhaustedRows: StateFlow<Set<String>> = _exhaustedRows.asStateFlow()
+
+    private val _backupSummary = MutableStateFlow(com.example.data.local.AccountBackupSummary())
+    val backupSummary: StateFlow<com.example.data.local.AccountBackupSummary> = _backupSummary.asStateFlow()
+
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
     private val _lastFocusedTarget = MutableStateFlow<LastFocusedTarget?>(null)
     val lastFocusedTarget: StateFlow<LastFocusedTarget?> = _lastFocusedTarget.asStateFlow()
@@ -273,12 +293,14 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isResolvingStreams.value = !isSeries
             _isLoadingEpisodes.value = isSeries
+            _seriesMetadataError.value = null
             _resolvedAddonStreams.value = emptyList()
             _resolvedItemMeta.value = null
             _resolvedSeriesDescription.value = null
             _resolvedSeriesEpisodes.value = emptyList()
 
-            // 1. Always fetch metadata (title, poster, banner, seasons, episodes) from AIOMetadata
+            // 1. Always fetch metadata (title, poster, banner, seasons, episodes) strictly from AIOMetadata
+            var aioFetchFailed: String? = null
             val aioMeta = runCatching {
                 repository.fetchMetadataFromAio(
                     stremioType = stremioType,
@@ -287,11 +309,18 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                     yearHint = item.year,
                     isSeries = isSeries
                 )
-            }.getOrElse { ResolvedMetadata() }
+            }.getOrElse { err ->
+                aioFetchFailed = err.message?.take(64) ?: "AIOMetadata unreachable"
+                ResolvedMetadata()
+            }
 
             _resolvedItemMeta.value = aioMeta
             _resolvedSeriesDescription.value = aioMeta.description
             _resolvedSeriesEpisodes.value = aioMeta.episodes
+            if (isSeries && aioMeta.episodes.isEmpty()) {
+                _seriesMetadataError.value = aioFetchFailed
+                    ?: "Could not load season and episode list from AIOMetadata. Tap Retry to try again."
+            }
             _isLoadingEpisodes.value = false
 
             // 2. For movies, query CNCVerse Bridge strictly for playable stream URLs.
@@ -502,6 +531,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         _resolvedItemMeta.value = null
         _resolvedSeriesDescription.value = null
         _resolvedSeriesEpisodes.value = emptyList()
+        _seriesMetadataError.value = null
         _isLoadingEpisodes.value = false
         _resolvingEpisodeId.value = null
         _isResolvingStreams.value = false
@@ -509,6 +539,33 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
+        globalSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _globalSearchResults.value = emptyList()
+            _isGlobalSearching.value = false
+            _globalSearchErrorCount.value = 0
+            return
+        }
+        globalSearchJob = viewModelScope.launch {
+            _isGlobalSearching.value = true
+            kotlinx.coroutines.delay(350L)
+            val result = runCatching { repository.searchGlobalCatalogs(trimmed) }
+                .getOrElse { com.example.data.network.GlobalSearchResult(failedSourceCount = 1) }
+            val mapped = result.items.map { repository.customMediaToDomain(it) }
+            // Keep search results clickable into DetailScreen via in-memory lookup
+            _globalSearchCache.value = (_globalSearchCache.value + mapped.associateBy { it.id })
+            _globalSearchResults.value = mapped
+            _globalSearchErrorCount.value = result.failedSourceCount
+            _isGlobalSearching.value = false
+        }
+    }
+
+    private val _globalSearchCache = MutableStateFlow<Map<String, MediaItem>>(emptyMap())
+
+    fun findMediaIncludingSearch(mediaId: String): MediaItem? {
+        findMedia(mediaId)?.let { return it }
+        return _globalSearchCache.value[mediaId]
     }
 
     fun setHomeFilter(filter: String) {
@@ -720,8 +777,11 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openWebBridge(url: String? = null) {
-        _webBridgeUrl.value = url?.takeIf { it.isNotBlank() } ?: uiState.value.settings.webBridgeHomeUrl
+        _webBridgeUrl.value = url?.takeIf { it.isNotBlank() } ?: "about:home"
     }
+
+    fun getCatalogDescriptor(catalogName: String) =
+        repository.getCatalogDescriptors()[catalogName.trim().lowercase()]
 
     fun savePlaybackProgress(
         request: PlayerLaunchRequest,
@@ -1124,6 +1184,101 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
                 if (enabled) "Force TV Mode ON — sidebar & D-pad focus rings active"
                 else "Force TV Mode OFF — normal mobile layout"
             )
+        }
+    }
+
+    fun refreshBackupSummary() {
+        viewModelScope.launch {
+            _backupSummary.value = runCatching { repository.getAccountBackupSummary() }
+                .getOrDefault(com.example.data.local.AccountBackupSummary())
+        }
+    }
+
+    fun exportBackupToUri(context: android.content.Context, uri: android.net.Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val res = runCatching {
+                val json = repository.exportAccountBackupJson()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: throw IllegalStateException("Could not open destination file")
+                }
+            }
+            _backupSummary.value = runCatching { repository.getAccountBackupSummary() }
+                .getOrDefault(_backupSummary.value)
+            _isBackupBusy.value = false
+            res.onSuccess {
+                emitFeedback("Account backup saved successfully")
+            }.onFailure { err ->
+                emitFeedback("Backup failed: ${err.message?.take(60) ?: "unknown error"}")
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(context: android.content.Context, uri: android.net.Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val res = runCatching {
+                val rawJson = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Could not read selected file")
+                }
+                repository.restoreAccountBackupJson(rawJson).getOrThrow()
+            }
+            _backupSummary.value = runCatching { repository.getAccountBackupSummary() }
+                .getOrDefault(_backupSummary.value)
+            _isBackupBusy.value = false
+            res.onSuccess { counts ->
+                emitFeedback(
+                    "Restored ${counts.movieFavorites} movie favs, ${counts.liveFavorites} live favs, " +
+                        "${counts.deletedChannels} deleted, ${counts.speedDialShortcuts} speed dial, " +
+                        "${counts.addons} add-ons, ${counts.profiles} profile(s)"
+                )
+                syncAllEnabledSources(showFeedback = false)
+            }.onFailure { err ->
+                emitFeedback("Restore failed: ${err.message?.take(60) ?: "invalid backup file"}")
+            }
+        }
+    }
+
+    fun saveQuickLocalBackup() {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val res = repository.saveQuickLocalBackup()
+            _backupSummary.value = runCatching { repository.getAccountBackupSummary() }
+                .getOrDefault(_backupSummary.value)
+            _isBackupBusy.value = false
+            res.onSuccess {
+                emitFeedback("Saved local backup copy to device storage")
+            }.onFailure { err ->
+                emitFeedback("Local backup failed: ${err.message?.take(60) ?: "storage error"}")
+            }
+        }
+    }
+
+    fun restoreQuickLocalBackup() {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val res = repository.restoreQuickLocalBackup()
+            _backupSummary.value = runCatching { repository.getAccountBackupSummary() }
+                .getOrDefault(_backupSummary.value)
+            _isBackupBusy.value = false
+            res.onSuccess { counts ->
+                emitFeedback(
+                    "Restored ${counts.movieFavorites} movie favs, ${counts.liveFavorites} live favs, " +
+                        "${counts.deletedChannels} deleted, ${counts.speedDialShortcuts} speed dial, " +
+                        "${counts.addons} add-ons, ${counts.profiles} profile(s)"
+                )
+                syncAllEnabledSources(showFeedback = false)
+            }.onFailure { err ->
+                emitFeedback("Restore failed: ${err.message?.take(60) ?: "no backup found"}")
+            }
         }
     }
 

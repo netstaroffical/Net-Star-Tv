@@ -9,8 +9,11 @@ object Routes {
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val DETAIL = "detail/{mediaId}"
+    const val VIEW_ALL = "view_all/{sectionKey}"
     const val PLAYER = "player"
     const val WEB_BRIDGE = "web_bridge"
 
     fun detail(mediaId: String): String = "detail/$mediaId"
+    fun viewAll(sectionKey: String): String =
+        "view_all/${android.net.Uri.encode(sectionKey)}"
 }

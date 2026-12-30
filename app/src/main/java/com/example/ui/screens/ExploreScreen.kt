@@ -65,6 +65,8 @@ import kotlinx.coroutines.delay
 import com.example.data.local.ExtensionEntity
 import com.example.data.model.ExtensionType
 import com.example.ui.components.FormatBadge
+import com.example.ui.components.LocalIsTvMode
+import com.example.ui.components.NetworkStatusCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.tvFocusable
 import com.example.ui.components.tvIconFocusRing
@@ -260,16 +262,16 @@ fun ExploreScreen(
                             Icon(Icons.Filled.Link, contentDescription = null, tint = StellarViolet)
                         }
                         Spacer(Modifier.height(10.dp))
-                        Text("Torrent / URL", style = MaterialTheme.typography.titleMedium)
+                        Text("Play URL", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Launch magnet: links or direct MP4/MKV/HLS streams.",
+                            text = "Play direct HTTP/HTTPS video streams (MP4, MKV, HLS/M3U8).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Direct Link / Magnet",
+                            text = "Direct HTTP / HLS",
                             style = MaterialTheme.typography.labelSmall,
                             color = StellarViolet,
                             maxLines = 1,
@@ -280,28 +282,12 @@ fun ExploreScreen(
             }
         }
 
-        // Security note on .cs3 dynamic bytecode loading
-        item(key = "cs3_policy_note") {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.3f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Filled.Info, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = "Note: External .cs3 plugin bytecode (DexClassLoader) is not executed at runtime per Android & Google Play security policy. Use Stremio JSON addons, M3U playlists, or Web Bridge.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        // TV-only Network Speed & Signal Strength widget (hidden on mobile touch mode)
+        item(key = "tv_network_status_widget") {
+            if (LocalIsTvMode.current) {
+                NetworkStatusCard(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
             }
         }
 
@@ -531,7 +517,7 @@ private fun AddExtensionDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ExtensionType.entries
-                        .filter { it != ExtensionType.TORRENT_BRIDGE }
+                        .filter { it != ExtensionType.TORRENT_BRIDGE && it != ExtensionType.CLOUDSTREAM_REPO }
                         .forEach { type ->
                             FilterChip(
                                 selected = selectedType == type,

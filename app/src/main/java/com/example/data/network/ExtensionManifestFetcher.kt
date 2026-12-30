@@ -15,7 +15,11 @@ import com.example.data.model.StreamFormat
 import com.example.data.model.StreamHeaderUtils
 import com.example.data.model.StreamSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +51,12 @@ data class ResolvedMetadata(
     val matchedMetaType: String? = null,
     val matchedMetaBaseUrl: String? = null,
     val episodes: List<EpisodeItem> = emptyList()
+)
+
+data class GlobalSearchResult(
+    val items: List<CustomMediaEntity> = emptyList(),
+    val failedSourceCount: Int = 0,
+    val searchedSourceCount: Int = 0
 )
 
 class ExtensionManifestFetcher {
@@ -203,7 +213,8 @@ class ExtensionManifestFetcher {
         catalogName: String? = null,
         favoriteChannelIds: Set<String> = emptySet(),
         existingExtensionId: String? = null,
-        skipMediaCatalogs: Boolean = false
+        skipMediaCatalogs: Boolean = false,
+        skipSeriesCatalogs: Boolean = false
     ): Result<ExtensionSyncResult> = withContext(Dispatchers.IO) {
         val cleanUrl = NetStarHttpClient.normalizeStreamOrAddonUrl(rawUrl)
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
@@ -350,7 +361,8 @@ class ExtensionManifestFetcher {
                             extensionId = resolvedId,
                             favoriteChannelIds = favoriteChannelIds,
                             routeLiveToOthers = preferredType != ExtensionType.M3U_PLAYLIST,
-                            skipMediaCatalogs = skipMediaCatalogs
+                            skipMediaCatalogs = skipMediaCatalogs,
+                            skipSeriesCatalogs = skipSeriesCatalogs
                         )
                     }
 
@@ -400,7 +412,8 @@ class ExtensionManifestFetcher {
         extensionId: String,
         favoriteChannelIds: Set<String> = emptySet(),
         routeLiveToOthers: Boolean = true,
-        skipMediaCatalogs: Boolean = false
+        skipMediaCatalogs: Boolean = false,
+        skipSeriesCatalogs: Boolean = false
     ): ExtensionSyncResult {
         val json = JSONObject(jsonText)
         val name = customName?.takeIf { it.isNotBlank() }
@@ -442,7 +455,13 @@ class ExtensionManifestFetcher {
         if (inlineMetas != null) {
             if (!skipMediaCatalogs) {
                 val inlineCatalog = overrideCatalogName?.takeIf { it.isNotBlank() } ?: name
-                catalogItems.addAll(parseMetaArray(inlineMetas, name, inlineCatalog, addonBaseUrl, "movie"))
+                val parsedInline = parseMetaArray(inlineMetas, name, inlineCatalog, addonBaseUrl, "movie")
+                val filteredInline = if (skipSeriesCatalogs) {
+                    parsedInline.filterNot { isSeriesType(it.stremioType ?: it.mediaTypeName) }
+                } else {
+                    parsedInline
+                }
+                catalogItems.addAll(filteredInline)
             }
             if (routeLiveToOthers) {
                 bridgeLiveChannels.addAll(
@@ -480,9 +499,13 @@ class ExtensionManifestFetcher {
                 val catNameRaw = catObj.optString("name").trim()
                     .ifBlank { catId }
                 val isLiveCatalog = isLiveTvCatalog(catType, catId, catNameRaw)
+                val isSeriesCat = isSeriesCatalog(catType, catId, catNameRaw)
 
-                // CNCVerse Bridge is kept strictly for playable stream URLs + Live TV (never movie/series metadata on Home)
+                // CNCVerse Bridge: keep Movie catalogs + Live TV, strictly skip Series catalogs (AIOMetadata only)
                 if (skipMediaCatalogs && !isLiveCatalog) {
+                    continue
+                }
+                if (skipSeriesCatalogs && !isLiveCatalog && isSeriesCat) {
                     continue
                 }
 
@@ -561,7 +584,7 @@ class ExtensionManifestFetcher {
                                 "Catalog '$catNameRaw' (type=$catType, id=$catId) routed ${liveParsed.size} Live TV channels → $catNameRaw"
                             )
                         } else {
-                            val parsedMedia = parseMetaArray(
+                            val rawParsed = parseMetaArray(
                                 metas = metas,
                                 providerName = name,
                                 catalogName = finalCatalogName,
@@ -569,6 +592,11 @@ class ExtensionManifestFetcher {
                                 defaultType = catType,
                                 maxItems = 40
                             )
+                            val parsedMedia = when {
+                                skipSeriesCatalogs -> rawParsed.filterNot { isSeriesType(it.stremioType ?: it.mediaTypeName) }
+                                isSeriesCat -> rawParsed.filterNot { isDailySerialEntity(it) }
+                                else -> rawParsed
+                            }
                             catalogItems.addAll(parsedMedia)
                             catalogDescriptors.add(
                                 CatalogPageDescriptor(
@@ -631,6 +659,7 @@ class ExtensionManifestFetcher {
         val statusMsg = buildString {
             when {
                 skipMediaCatalogs -> append("Stream bridge ready (metadata via AIOMetadata)")
+                skipSeriesCatalogs && fetchedCatalogCount > 0 -> append("Synced $totalItems movie titles · Series via AIOMetadata")
                 fetchedCatalogCount > 0 -> append("Synced $totalItems titles from $fetchedCatalogCount catalog(s)")
                 resolvedType == ExtensionType.CLOUDSTREAM_REPO -> append("Metadata only (.cs3 runtime execution disabled)")
                 else -> append("Manifest verified (${resolvedType.label})")
@@ -1731,6 +1760,118 @@ class ExtensionManifestFetcher {
                 dst[k] = v
             }
         }
+    }
+
+    suspend fun searchAcrossAllAddons(
+        addons: List<ExtensionEntity>,
+        query: String
+    ): GlobalSearchResult = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext GlobalSearchResult()
+
+        val searchableAddons = addons.filter {
+            it.isEnabled &&
+                it.typeName == ExtensionType.STREMIO_ADDON.name &&
+                it.endpointUrl.contains("manifest.json", ignoreCase = true)
+        }
+        if (searchableAddons.isEmpty()) return@withContext GlobalSearchResult()
+
+        val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8")
+        val perAddonResults = coroutineScope {
+            searchableAddons.map { addon ->
+                async {
+                    val base = addon.endpointUrl.substringBefore("/manifest.json").trimEnd('/')
+                    val isCnc = isCncVerseBridge("${addon.id} ${addon.name} ${addon.endpointUrl}")
+                    val res = withTimeoutOrNull(5_500L) {
+                        val found = mutableListOf<CustomMediaEntity>()
+                        var anyRequestOk = false
+                        val movieCats = getSearchCatalogsForAddon(base, "movie").take(3)
+                        val seriesCats = if (isCnc) emptyList() else getSearchCatalogsForAddon(base, "series").take(3)
+                        val cats = (movieCats + seriesCats).distinctBy { "${it.first}:${it.second}" }
+                        for ((catType, catId) in cats) {
+                            val encType = URLEncoder.encode(catType, "UTF-8")
+                            val encId = URLEncoder.encode(catId, "UTF-8")
+                            val url = "$base/catalog/$encType/$encId/search=$encodedQuery.json"
+                            runCatching {
+                                val req = Request.Builder()
+                                    .url(url)
+                                    .header("User-Agent", NetStarHttpClient.DEFAULT_USER_AGENT)
+                                    .build()
+                                client.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) return@use
+                                    anyRequestOk = true
+                                    val body = resp.body?.string().orEmpty()
+                                    if (!body.trimStart().startsWith("{")) return@use
+                                    val metas = JSONObject(body).optJSONArray("metas") ?: return@use
+                                    val parsed = parseMetaArray(
+                                        metas = metas,
+                                        providerName = addon.name,
+                                        catalogName = addon.name,
+                                        addonBaseUrl = base,
+                                        defaultType = catType,
+                                        maxItems = 25
+                                    )
+                                    val filtered = if (isSeriesType(catType)) {
+                                        parsed.filterNot { isDailySerialEntity(it) }
+                                    } else {
+                                        parsed
+                                    }
+                                    found.addAll(filtered)
+                                }
+                            }
+                        }
+                        if (!anyRequestOk && cats.isNotEmpty()) null else found
+                    }
+                    res
+                }
+            }.awaitAll()
+        }
+
+        val failedCount = perAddonResults.count { it == null }
+        val merged = mutableListOf<CustomMediaEntity>()
+        val seenIds = mutableSetOf<String>()
+        val seenTitleYear = mutableSetOf<String>()
+
+        perAddonResults.filterNotNull().flatten().forEach { item ->
+            val stIdKey = item.stremioId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val normTitle = normalizeMatchTitle(item.title)
+            val yearDigits = Regex("\\b(19|20)\\d{2}\\b").find(item.year).let { it?.value.orEmpty() }
+            val titleKey = "$normTitle|$yearDigits|${item.mediaTypeName.lowercase()}"
+            if ((stIdKey == null || seenIds.add(stIdKey)) && seenTitleYear.add(titleKey)) {
+                merged.add(item)
+            }
+        }
+
+        val ranked = merged.sortedByDescending {
+            scoreTitleMatch(cleanQuery, it.title, candidateYear = it.year)
+        }
+        GlobalSearchResult(
+            items = ranked,
+            failedSourceCount = failedCount,
+            searchedSourceCount = searchableAddons.size
+        )
+    }
+
+    private fun isSeriesType(raw: String): Boolean {
+        val l = raw.trim().lowercase()
+        return l == "series" || l == "tv" || l == "show" || l == "shows" || l == "anime"
+    }
+
+    private fun isSeriesCatalog(catType: String, catId: String, catName: String): Boolean {
+        if (isLiveTvCatalog(catType, catId, catName)) return false
+        if (isSeriesType(catType)) return true
+        val combined = "$catId $catName".lowercase()
+        return combined.contains("series") || combined.contains("web series") || combined.contains("tv show")
+    }
+
+    private fun isDailySerialEntity(entity: CustomMediaEntity): Boolean {
+        val combined = "${entity.title} ${entity.subtitle} ${entity.catalogName} ${entity.description}"
+        val catLower = entity.catalogName.lowercase()
+        if (catLower.contains("serial") || catLower.contains("daily soap")) return true
+        return Regex(
+            """\b(serial|daily\s*soap|episode\s*\d{3,}|ep\s*\d{3,}|mega\s*serial|promo|full\s*episode)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(combined)
     }
 
     suspend fun pingBridge(baseUrl: String): Result<String> = withContext(Dispatchers.IO) {

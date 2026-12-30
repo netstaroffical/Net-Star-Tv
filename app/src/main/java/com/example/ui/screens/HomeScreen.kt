@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -100,7 +101,9 @@ import com.example.ui.components.ContinueWatchingCard
 import com.example.ui.components.LoadMorePosterCard
 import com.example.ui.components.MediaPosterCard
 import com.example.ui.components.NetStarArtwork
+import com.example.ui.components.NetworkSpeedDialog
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ViewAllPosterCard
 import com.example.ui.components.tvFocusable
 import com.example.ui.components.tvIconFocusRing
 import com.example.ui.state.NetStarUiState
@@ -138,6 +141,11 @@ fun HomeScreen(
     loadingMoreRows: Set<String> = emptySet(),
     exhaustedRows: Set<String> = emptySet(),
     onLoadMoreRow: (sectionKey: String, catalogName: String?, currentCount: Int) -> Unit = { _, _, _ -> },
+    onViewAllSection: (sectionKey: String) -> Unit = {},
+    globalSearchResults: List<MediaItem> = emptyList(),
+    isGlobalSearching: Boolean = false,
+    globalSearchErrorCount: Int = 0,
+    onFocusSidebar: () -> Unit = {},
     restoreFocusItemId: String? = null,
     restoreFocusRowKey: String? = null,
     onRememberFocusedCard: (itemId: String, rowKey: String) -> Unit = { _, _ -> },
@@ -145,10 +153,15 @@ fun HomeScreen(
     listState: LazyListState = rememberLazyListState()
 ) {
     var searchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotBlank()) }
+    var showNetworkSpeedDialog by remember { mutableStateOf(false) }
     var reorderingKey by remember { mutableStateOf<String?>(null) }
     var dialogSectionKey by remember { mutableStateOf<String?>(null) }
     val restoreFocusRequester = remember { FocusRequester() }
     val rowListStates = remember { mutableMapOf<String, LazyListState>() }
+
+    if (showNetworkSpeedDialog) {
+        NetworkSpeedDialog(onDismiss = { showNetworkSpeedDialog = false })
+    }
 
     val query = uiState.searchQuery.trim().lowercase()
     val activeProfile = uiState.settings.activeProfile
@@ -612,7 +625,74 @@ fun HomeScreen(
             }
         }
 
-        // Quick Action Utility Rail (TV D-pad focusable)
+        // Live Multi-Source Search Results
+        if (query.length >= 2) {
+            item(key = "global_search_results_section") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (isGlobalSearching) "Searching all addons..."
+                            else "Live Search Results (${globalSearchResults.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isGlobalSearching) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (globalSearchErrorCount > 0 && !isGlobalSearching) {
+                            Text(
+                                text = "($globalSearchErrorCount source(s) timed out)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberGold
+                            )
+                        }
+                    }
+                    if (globalSearchResults.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("global_search_results_row")
+                        ) {
+                            items(
+                                count = globalSearchResults.size,
+                                key = { idx -> "gsearch_${globalSearchResults[idx].id}_$idx" }
+                            ) { idx ->
+                                val item = globalSearchResults[idx]
+                                MediaPosterCard(
+                                    item = item,
+                                    onClick = { onItemClick(item) },
+                                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                                        handleDpadLeftForRow(ev, isFirstItem = idx == 0, onFocusSidebar = onFocusSidebar)
+                                    }
+                                )
+                            }
+                        }
+                    } else if (!isGlobalSearching) {
+                        Text(
+                            text = "No remote addon matches found for \"${uiState.searchQuery.trim()}\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick Action Utility Rail — exact order: Movies, Series, Web Bridge, Network Speed, VPN, Play URL
         item(key = "quick_actions") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -624,7 +704,10 @@ fun HomeScreen(
                         label = "Movies ($movieCount)",
                         accent = MaterialTheme.colorScheme.primary,
                         onClick = { onFilterChange("Movies") },
-                        tag = "quick_action_movies"
+                        tag = "quick_action_movies",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = true, onFocusSidebar = onFocusSidebar)
+                        }
                     )
                 }
                 item {
@@ -633,25 +716,10 @@ fun HomeScreen(
                         label = "Series ($seriesCount)",
                         accent = MaterialTheme.colorScheme.secondary,
                         onClick = { onFilterChange("Series") },
-                        tag = "quick_action_series"
-                    )
-                }
-                item {
-                    QuickActionPill(
-                        icon = Icons.Filled.Link,
-                        label = "Play URL / Torrent",
-                        accent = AmberGold,
-                        onClick = onOpenQuickPlay,
-                        tag = "quick_action_stream"
-                    )
-                }
-                item {
-                    QuickActionPill(
-                        icon = Icons.Filled.VpnKey,
-                        label = "VPN",
-                        accent = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenVpn,
-                        tag = "quick_action_vpn"
+                        tag = "quick_action_series",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
                     )
                 }
                 item {
@@ -660,16 +728,46 @@ fun HomeScreen(
                         label = "Web Bridge",
                         accent = ShieldEmerald,
                         onClick = onOpenWebBridge,
-                        tag = "quick_action_web_bridge"
+                        tag = "quick_action_web_bridge",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
                     )
                 }
                 item {
                     QuickActionPill(
-                        icon = Icons.Filled.Extension,
-                        label = "Addons",
+                        icon = Icons.Filled.NetworkCheck,
+                        label = "Network Speed",
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = { showNetworkSpeedDialog = true },
+                        tag = "quick_action_network_speed",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.VpnKey,
+                        label = "VPN",
                         accent = MaterialTheme.colorScheme.secondary,
-                        onClick = onGoToExtensions,
-                        tag = "quick_action_addons"
+                        onClick = onOpenVpn,
+                        tag = "quick_action_vpn",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.Link,
+                        label = "Play URL",
+                        accent = AmberGold,
+                        onClick = onOpenQuickPlay,
+                        tag = "quick_action_stream",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
                     )
                 }
             }
@@ -681,7 +779,11 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(availableFilters) { filter ->
+                items(
+                    count = availableFilters.size,
+                    key = { idx -> "home_filter_${availableFilters[idx]}" }
+                ) { idx ->
+                    val filter = availableFilters[idx]
                     val selected = uiState.selectedHomeFilter == filter
                     FilterChip(
                         selected = selected,
@@ -691,7 +793,11 @@ fun HomeScreen(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.primary
                         ),
-                        modifier = Modifier.tvFocusable(shape = RoundedCornerShape(8.dp))
+                        modifier = Modifier
+                            .tvFocusable(shape = RoundedCornerShape(8.dp))
+                            .onPreviewKeyEvent { ev ->
+                                handleDpadLeftForRow(ev, isFirstItem = idx == 0, onFocusSidebar = onFocusSidebar)
+                            }
                     )
                 }
             }
@@ -890,7 +996,11 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.testTag("continue_watching_list")
                         ) {
-                            items(uiState.continueWatching, key = { it.mediaId }) { entry ->
+                            items(
+                                count = uiState.continueWatching.size,
+                                key = { idx -> uiState.continueWatching[idx].mediaId }
+                            ) { idx ->
+                                val entry = uiState.continueWatching[idx]
                                 val isRestoreTarget = restoreFocusItemId == entry.mediaId && restoreFocusRowKey == key
                                 ContinueWatchingCard(
                                     entry = entry,
@@ -913,7 +1023,10 @@ fun HomeScreen(
                                             )
                                         )
                                     },
-                                    onRemove = { onRemoveContinueWatching(entry) }
+                                    onRemove = { onRemoveContinueWatching(entry) },
+                                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                                        handleDpadLeftForRow(ev, isFirstItem = idx == 0, onFocusSidebar = onFocusSidebar)
+                                    }
                                 )
                             }
                         }
@@ -949,7 +1062,11 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.testTag("media_row_$key")
                         ) {
-                            items(itemsForRow, key = { "${key}_${it.id}" }) { item ->
+                            items(
+                                count = itemsForRow.size,
+                                key = { idx -> "${key}_${itemsForRow[idx].id}" }
+                            ) { idx ->
+                                val item = itemsForRow[idx]
                                 val isRestoreTarget = restoreFocusItemId == item.id && restoreFocusRowKey == key
                                 MediaPosterCard(
                                     item = item,
@@ -957,10 +1074,24 @@ fun HomeScreen(
                                         onRememberFocusedCard(item.id, key)
                                         onItemClick(item)
                                     },
-                                    modifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier
+                                    modifier = Modifier
+                                        .then(if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier)
+                                        .onPreviewKeyEvent { ev ->
+                                            handleDpadLeftForRow(ev, isFirstItem = idx == 0, onFocusSidebar = onFocusSidebar)
+                                        }
                                 )
                             }
                             if (query.isEmpty() && itemsForRow.isNotEmpty()) {
+                                item(key = "view_all_$key") {
+                                    ViewAllPosterCard(
+                                        dynamicCount = itemsForRow.size,
+                                        onClick = { onViewAllSection(key) },
+                                        testTag = "view_all_btn_$key",
+                                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                                        }
+                                    )
+                                }
                                 item(key = "load_more_$key") {
                                     LoadMorePosterCard(
                                         isLoading = isLoadingMore,
@@ -968,7 +1099,10 @@ fun HomeScreen(
                                         onClick = {
                                             onLoadMoreRow(key, targetCatalogName, itemsForRow.size)
                                         },
-                                        testTag = "load_more_btn_$key"
+                                        testTag = "load_more_btn_$key",
+                                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                                        }
                                     )
                                 }
                             }
@@ -1044,19 +1178,39 @@ fun HomeScreen(
     }
 }
 
+private fun handleDpadLeftForRow(
+    keyEvent: androidx.compose.ui.input.key.KeyEvent,
+    isFirstItem: Boolean,
+    onFocusSidebar: () -> Unit
+): Boolean {
+    if (keyEvent.type != KeyEventType.KeyDown ||
+        keyEvent.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_DPAD_LEFT
+    ) {
+        return false
+    }
+    val isLongPress = keyEvent.nativeKeyEvent.repeatCount >= 1
+    return if (isLongPress || isFirstItem) {
+        onFocusSidebar()
+        true
+    } else {
+        false
+    }
+}
+
 @Composable
 private fun QuickActionPill(
     icon: ImageVector,
     label: String,
     accent: Color,
     onClick: () -> Unit,
-    tag: String
+    tag: String,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .tvFocusable(shape = RoundedCornerShape(14.dp), focusedBorderColor = accent)
             .clickable(onClick = onClick)

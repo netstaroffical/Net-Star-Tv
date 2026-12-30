@@ -118,6 +118,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.KidsScreen
 import com.example.ui.screens.LiveTvScreen
 import com.example.ui.screens.PlayerScreen
+import com.example.ui.screens.ViewAllGridScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.state.NetStarViewModel
@@ -217,10 +218,16 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val resolvedSeriesDescription by viewModel.resolvedSeriesDescription.collectAsStateWithLifecycle()
     val resolvedSeriesEpisodes by viewModel.resolvedSeriesEpisodes.collectAsStateWithLifecycle()
     val isLoadingEpisodes by viewModel.isLoadingEpisodes.collectAsStateWithLifecycle()
+    val seriesMetadataError by viewModel.seriesMetadataError.collectAsStateWithLifecycle()
     val resolvingEpisodeId by viewModel.resolvingEpisodeId.collectAsStateWithLifecycle()
+    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
+    val isGlobalSearching by viewModel.isGlobalSearching.collectAsStateWithLifecycle()
+    val globalSearchErrorCount by viewModel.globalSearchErrorCount.collectAsStateWithLifecycle()
     val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
     val loadingMoreRows by viewModel.loadingMoreRows.collectAsStateWithLifecycle()
     val exhaustedRows by viewModel.exhaustedRows.collectAsStateWithLifecycle()
+    val backupSummary by viewModel.backupSummary.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val liveTvSearchQuery by viewModel.liveTvSearchQuery.collectAsStateWithLifecycle()
     val liveTvSelectedCategory by viewModel.liveTvSelectedCategory.collectAsStateWithLifecycle()
     val pendingFocusRestore by viewModel.pendingFocusRestore.collectAsStateWithLifecycle()
@@ -580,12 +587,19 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                         .fillMaxSize()
                         .padding(bottom = if (currentRoute == Routes.PLAYER) 0.dp else innerPadding.calculateBottomPadding())
                         .onKeyEvent { keyEvent ->
-                            // Bubble-phase: only runs if the focused child / row did NOT move focus further left
+                            // On Home and Live TV, short DPAD_LEFT moves inside horizontal rows/chips;
+                            // ONLY long-press DPAD_LEFT (repeatCount >= 1) jumps straight to the sidebar.
                             if (useRail && showNavigationChrome &&
                                 keyEvent.type == KeyEventType.KeyDown &&
                                 keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                             ) {
-                                runCatching { activeRailTabFocusRequester.requestFocus() }.isSuccess
+                                val isHorizontalRoute = currentRoute == Routes.HOME || currentRoute == Routes.LIVE_TV
+                                val isLongPress = keyEvent.nativeKeyEvent.repeatCount >= 1
+                                if (!isHorizontalRoute || isLongPress) {
+                                    runCatching { activeRailTabFocusRequester.requestFocus() }.isSuccess
+                                } else {
+                                    false
+                                }
                             } else false
                         }
                 ) {
@@ -651,6 +665,17 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 loadingMoreRows = loadingMoreRows,
                                 exhaustedRows = exhaustedRows,
                                 onLoadMoreRow = viewModel::loadMoreForRow,
+                                onViewAllSection = { sectionKey ->
+                                    navController.navigate(Routes.viewAll(sectionKey))
+                                },
+                                globalSearchResults = globalSearchResults,
+                                isGlobalSearching = isGlobalSearching,
+                                globalSearchErrorCount = globalSearchErrorCount,
+                                onFocusSidebar = {
+                                    if (useRail && showNavigationChrome) {
+                                        runCatching { activeRailTabFocusRequester.requestFocus() }
+                                    }
+                                },
                                 restoreFocusItemId = pendingFocusRestore?.takeIf { it.route == Routes.HOME }?.itemId,
                                 restoreFocusRowKey = pendingFocusRestore?.takeIf { it.route == Routes.HOME }?.rowKey,
                                 onRememberFocusedCard = { itemId, rowKey ->
@@ -685,6 +710,11 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 },
                                 onImportM3uRaw = { raw, name, catalogName ->
                                     viewModel.importRawM3u(raw, name, catalogName)
+                                },
+                                onFocusSidebar = {
+                                    if (useRail && showNavigationChrome) {
+                                        runCatching { activeRailTabFocusRequester.requestFocus() }
+                                    }
                                 },
                                 restoreFocusChannelId = pendingFocusRestore?.takeIf { it.route == Routes.LIVE_TV }?.itemId,
                                 onRememberFocusedChannel = { channelId, category ->
@@ -825,7 +855,60 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onHwDecoderChange = viewModel::setPreferHardwareDecoder,
                                 onWifiOnlyChange = viewModel::setWifiOnlyDownloads,
                                 onForceTvModeChange = viewModel::setForceTvMode,
-                                onClearContinueWatching = viewModel::clearAllContinueWatching
+                                onClearContinueWatching = viewModel::clearAllContinueWatching,
+                                backupSummary = backupSummary,
+                                isBackupBusy = isBackupBusy,
+                                onRefreshBackupSummary = viewModel::refreshBackupSummary,
+                                onExportBackupToUri = { uri -> viewModel.exportBackupToUri(context, uri) },
+                                onRestoreBackupFromUri = { uri -> viewModel.restoreBackupFromUri(context, uri) },
+                                onSaveQuickLocalBackup = viewModel::saveQuickLocalBackup,
+                                onRestoreQuickLocalBackup = viewModel::restoreQuickLocalBackup
+                            )
+                        }
+
+                        composable(
+                            route = Routes.VIEW_ALL,
+                            arguments = listOf(navArgument("sectionKey") { type = NavType.StringType })
+                        ) { entry ->
+                            val sectionKey = android.net.Uri.decode(entry.arguments?.getString("sectionKey").orEmpty())
+                            val baseItems = remember(customDomainItems, sectionKey) {
+                                val nonLive = customDomainItems.filter { it.type != com.example.data.model.MediaType.LIVE_TV }
+                                when (sectionKey) {
+                                    "__new_releases__" -> nonLive
+                                        .filterNot { com.example.data.model.ReleaseDateHelper.isDailySerial(it) }
+                                        .sortedByDescending { com.example.data.model.ReleaseDateHelper.parseSortScore(it.year, it.subtitle) }
+                                    "__recommended__" -> nonLive
+                                        .filterNot { com.example.data.model.ReleaseDateHelper.isDailySerial(it) }
+                                        .sortedByDescending { it.rating.toDoubleOrNull() ?: 0.0 }
+                                    else -> {
+                                        val catName = sectionKey.removePrefix("cat_")
+                                        nonLive.filter { it.catalogName.equals(catName, ignoreCase = true) }
+                                    }
+                                }
+                            }
+                            val displayTitle = when (sectionKey) {
+                                "__new_releases__" -> "New Releases"
+                                "__recommended__" -> "Recommended"
+                                else -> sectionKey.removePrefix("cat_")
+                            }
+                            val targetCatalogName = when (sectionKey) {
+                                "__new_releases__", "__recommended__" -> null
+                                else -> sectionKey.removePrefix("cat_")
+                            }
+                            ViewAllGridScreen(
+                                title = displayTitle,
+                                items = baseItems,
+                                isLoadingMore = sectionKey in loadingMoreRows,
+                                isExhausted = sectionKey in exhaustedRows,
+                                onBack = { navController.popBackStack() },
+                                onItemClick = { item ->
+                                    viewModel.handleMediaItemClick(item) { id ->
+                                        navController.navigate(Routes.detail(id))
+                                    }
+                                },
+                                onLoadMore = {
+                                    viewModel.loadMoreForRow(sectionKey, targetCatalogName, baseItems.size)
+                                }
                             )
                         }
 
@@ -834,7 +917,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             arguments = listOf(navArgument("mediaId") { type = NavType.StringType })
                         ) { entry ->
                             val mediaId = entry.arguments?.getString("mediaId").orEmpty()
-                            val media = viewModel.findMedia(mediaId)
+                            val media = viewModel.findMediaIncludingSearch(mediaId)
                             if (media == null) {
                                 LaunchedEffect(Unit) { navController.popBackStack() }
                             } else {
@@ -849,8 +932,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     resolvedSeriesDescription = resolvedSeriesDescription,
                                     resolvedSeriesEpisodes = resolvedSeriesEpisodes,
                                     isLoadingEpisodes = isLoadingEpisodes,
+                                    seriesMetadataError = seriesMetadataError,
                                     resolvingEpisodeId = resolvingEpisodeId,
                                     onLoadAddonStreams = viewModel::loadStreamsForItem,
+                                    onRetrySeriesMetadata = { viewModel.loadStreamsForItem(media) },
                                     onPlayEpisode = viewModel::playEpisode,
                                     onBack = {
                                         viewModel.clearResolvedStreams()

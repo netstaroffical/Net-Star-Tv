@@ -61,6 +61,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +100,7 @@ fun LiveTvScreen(
     onDeleteChannel: (LiveChannelEntity) -> Unit,
     onImportM3uUrl: (url: String, name: String, catalogName: String) -> Unit,
     onImportM3uRaw: (rawText: String, name: String, catalogName: String) -> Unit,
+    onFocusSidebar: () -> Unit = {},
     restoreFocusChannelId: String? = null,
     onRememberFocusedChannel: (channelId: String, category: String) -> Unit = { _, _ -> },
     onFocusRestored: (channelId: String) -> Unit = {},
@@ -326,7 +330,11 @@ fun LiveTvScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(categories) { category ->
+                items(
+                    count = categories.size,
+                    key = { idx -> "live_cat_${categories[idx]}" }
+                ) { idx ->
+                    val category = categories[idx]
                     val count = when (category) {
                         "All" -> channels.size
                         "Favorites" -> channels.count { it.isFavorite }
@@ -338,6 +346,16 @@ fun LiveTvScreen(
                         label = { Text("$category ($count)") },
                         modifier = Modifier
                             .tvFocusable(shape = RoundedCornerShape(8.dp))
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                                ) {
+                                    if (ev.nativeKeyEvent.repeatCount >= 1 || idx == 0) {
+                                        onFocusSidebar()
+                                        true
+                                    } else false
+                                } else false
+                            }
                             .testTag("live_cat_$category")
                     )
                 }
@@ -383,6 +401,7 @@ fun LiveTvScreen(
                     },
                     onToggleFavorite = { onToggleFavorite(channel) },
                     onDelete = { onDeleteChannel(channel) },
+                    onFocusSidebar = onFocusSidebar,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
                 )
             }
@@ -398,6 +417,7 @@ private fun LiveChannelRow(
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: (() -> Unit)?,
+    onFocusSidebar: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -422,6 +442,14 @@ private fun LiveChannelRow(
                     .clip(RoundedCornerShape(12.dp))
                     .then(if (playFocusRequester != null) Modifier.focusRequester(playFocusRequester) else Modifier)
                     .tvFocusable(shape = RoundedCornerShape(12.dp))
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown &&
+                            ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                        ) {
+                            onFocusSidebar()
+                            true
+                        } else false
+                    }
                     .clickable(onClick = onPlay)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically

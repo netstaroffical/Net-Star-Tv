@@ -23,8 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -36,10 +41,13 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -52,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,11 +117,34 @@ fun SettingsScreen(
     onHwDecoderChange: (Boolean) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onForceTvModeChange: (Boolean) -> Unit = {},
-    onClearContinueWatching: () -> Unit
+    onClearContinueWatching: () -> Unit,
+    backupSummary: com.example.data.local.AccountBackupSummary = com.example.data.local.AccountBackupSummary(),
+    isBackupBusy: Boolean = false,
+    onRefreshBackupSummary: () -> Unit = {},
+    onExportBackupToUri: (Uri) -> Unit = {},
+    onRestoreBackupFromUri: (Uri) -> Unit = {},
+    onSaveQuickLocalBackup: () -> Unit = {},
+    onRestoreQuickLocalBackup: () -> Unit = {}
 ) {
     var dohInput by remember(settings.dohProviderUrl) { mutableStateOf(settings.dohProviderUrl) }
     var whitelistInput by remember { mutableStateOf("") }
     val isDark = isNetStarDarkTheme(settings.themeMode)
+
+    LaunchedEffect(Unit) {
+        onRefreshBackupSummary()
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackupToUri(uri)
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onRestoreBackupFromUri(uri)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -623,6 +655,174 @@ fun SettingsScreen(
                         onCheckedChange = onForceTvModeChange,
                         switchTestTag = "settings_force_tv_mode_toggle"
                     )
+                }
+            }
+        }
+
+        // Account Backup & Restore (Local Storage)
+        item(key = "account_backup_section") {
+            SectionHeader(
+                title = "Account Backup & Restore",
+                subtitle = "Movies & Live TV favorites, deleted channels, Speed Dial, add-ons, profile picture & name",
+                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
+            )
+            val lastBackupLabel = remember(backupSummary.lastBackupAtMs) {
+                if (backupSummary.lastBackupAtMs <= 0L) {
+                    "Not backed up yet"
+                } else {
+                    val fmt = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault())
+                    "Last backup: ${fmt.format(java.util.Date(backupSummary.lastBackupAtMs))}"
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("settings_backup_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Backup,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Local Storage Backup",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = lastBackupLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (backupSummary.lastBackupAtMs > 0L) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isBackupBusy) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "Movies Favs: ${backupSummary.movieFavoritesCount}",
+                            "Live Favs: ${backupSummary.liveFavoritesCount}",
+                            "Deleted: ${backupSummary.deletedChannelsCount}",
+                            "Speed Dial: ${backupSummary.speedDialCount}",
+                            "Add-ons: ${backupSummary.addonsCount}",
+                            "Profiles: ${backupSummary.profilesCount}"
+                        ).forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
+                                    .format(java.util.Date())
+                                try {
+                                    exportBackupLauncher.launch("netstar_backup_$stamp.json")
+                                } catch (_: ActivityNotFoundException) {
+                                    onSaveQuickLocalBackup()
+                                }
+                            },
+                            enabled = !isBackupBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_backup_export_button")
+                        ) {
+                            Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Backup")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                } catch (_: ActivityNotFoundException) {
+                                    onRestoreQuickLocalBackup()
+                                }
+                            },
+                            enabled = !isBackupBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_backup_restore_button")
+                        ) {
+                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore")
+                        }
+                    }
+
+                    // Quick on-device local copy controls (ideal for Android TV boxes without a file picker)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSaveQuickLocalBackup,
+                            enabled = !isBackupBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_quick_backup_save_button")
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Quick Save", maxLines = 1)
+                        }
+                        if (backupSummary.hasLocalQuickBackup) {
+                            OutlinedButton(
+                                onClick = onRestoreQuickLocalBackup,
+                                enabled = !isBackupBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                    .testTag("settings_quick_backup_restore_button")
+                            ) {
+                                Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Quick Restore", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }

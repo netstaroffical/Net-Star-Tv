@@ -38,6 +38,7 @@ import org.json.JSONObject
 
 class NetStarRepository(context: Context) {
 
+    private val appContext = context.applicationContext
     private val database = NetStarDatabase.getInstance(context)
     private val dao = database.netStarDao()
     val settingsStore = SettingsDataStore(context)
@@ -127,7 +128,7 @@ class NetStarRepository(context: Context) {
                         catalogName = ext.catalogName.ifBlank { null },
                         favoriteChannelIds = favChannelIds,
                         existingExtensionId = ext.id,
-                        skipMediaCatalogs = isCncBridge
+                        skipSeriesCatalogs = isCncBridge
                     ).onSuccess { sync ->
                         dao.upsertExtension(sync.extension)
                         if (sync.liveChannels.isNotEmpty()) {
@@ -145,13 +146,13 @@ class NetStarRepository(context: Context) {
                             }
                             syncedPlaylists++
                         }
-                        if (isCncBridge) {
-                            dao.deleteAddonCatalogByProvider(sync.extension.name)
-                        } else if (sync.catalogItems.isNotEmpty()) {
+                        if (sync.catalogItems.isNotEmpty()) {
                             dao.deleteAddonCatalogByProvider(sync.extension.name)
                             dao.upsertCustomMediaList(sync.catalogItems)
                             saveCatalogDescriptors(sync.catalogDescriptors)
                             syncedAddons++
+                        } else if (isCncBridge) {
+                            dao.deleteAddonCatalogByProvider(sync.extension.name)
                         }
                     }.onFailure { err ->
                         dao.upsertExtension(
@@ -337,6 +338,13 @@ class NetStarRepository(context: Context) {
             isSeries = isSeries
         )
     }
+
+    suspend fun searchGlobalCatalogs(query: String): com.example.data.network.GlobalSearchResult {
+        val enabled = dao.getEnabledExtensions()
+        return fetcher.searchAcrossAllAddons(enabled, query)
+    }
+
+    fun getCatalogDescriptors(): Map<String, CatalogPageDescriptor> = _catalogDescriptors.value
 
     suspend fun fetchSeriesMeta(
         preferredBaseUrl: String?,
@@ -583,4 +591,51 @@ class NetStarRepository(context: Context) {
     fun getDownloadsStorageBytes(): Long = downloadEngine.getStorageUsedBytes()
 
     fun getOfflineFileUri(path: String): String = downloadEngine.fileUriFor(path)
+
+    suspend fun getAccountBackupSummary(): com.example.data.local.AccountBackupSummary {
+        return com.example.data.local.AccountBackupManager.getLiveSummary(
+            context = appContext,
+            dao = dao,
+            settingsStore = settingsStore,
+            hiddenChannelsPrefs = hiddenChannelsPrefs
+        )
+    }
+
+    suspend fun exportAccountBackupJson(): String {
+        return com.example.data.local.AccountBackupManager.exportToJson(
+            context = appContext,
+            dao = dao,
+            settingsStore = settingsStore,
+            hiddenChannelsPrefs = hiddenChannelsPrefs
+        )
+    }
+
+    suspend fun restoreAccountBackupJson(rawJson: String): Result<com.example.data.local.AccountBackupCounts> {
+        return com.example.data.local.AccountBackupManager.restoreFromJson(
+            context = appContext,
+            rawJson = rawJson,
+            dao = dao,
+            settingsStore = settingsStore,
+            hiddenChannelsPrefs = hiddenChannelsPrefs
+        )
+    }
+
+    suspend fun saveQuickLocalBackup(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = exportAccountBackupJson()
+            val file = com.example.data.local.AccountBackupManager.quickBackupFile(appContext)
+            file.writeText(json, Charsets.UTF_8)
+            file.absolutePath
+        }
+    }
+
+    suspend fun restoreQuickLocalBackup(): Result<com.example.data.local.AccountBackupCounts> = withContext(Dispatchers.IO) {
+        val file = com.example.data.local.AccountBackupManager.quickBackupFile(appContext)
+        if (!file.exists()) {
+            return@withContext Result.failure(IllegalStateException("No local backup file found"))
+        }
+        val json = runCatching { file.readText(Charsets.UTF_8) }
+            .getOrElse { return@withContext Result.failure(it) }
+        restoreAccountBackupJson(json)
+    }
 }

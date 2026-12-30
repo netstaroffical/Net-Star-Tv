@@ -310,6 +310,20 @@ class SettingsDataStore(private val context: Context) {
         return deleted
     }
 
+    suspend fun restoreProfilesSnapshot(
+        profiles: List<UserProfile>,
+        activeProfileId: String?,
+        fallbackName: String?
+    ) {
+        if (profiles.isEmpty()) return
+        context.netStarDataStore.edit { prefs ->
+            prefs[Keys.PROFILES_JSON] = encodeProfiles(profiles)
+            val resolvedActive = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+            prefs[Keys.ACTIVE_PROFILE_ID] = resolvedActive.id
+            prefs[Keys.PROFILE_NAME] = fallbackName?.takeIf { it.isNotBlank() } ?: resolvedActive.name
+        }
+    }
+
     private fun parseProfiles(rawJson: String?, fallbackName: String): List<UserProfile> {
         if (rawJson.isNullOrBlank()) {
             return listOf(UserProfile(id = "default_profile", name = fallbackName))

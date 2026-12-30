@@ -587,7 +587,11 @@ data class DetectedStream(
     val url: String,
     val format: StreamFormat,
     val pageTitle: String,
-    val detectedAtMs: Long = System.currentTimeMillis()
+    val detectedAtMs: Long = System.currentTimeMillis(),
+    val sizeBytes: Long? = null,
+    val sizeLabel: String? = null,
+    val isSizeLoading: Boolean = false,
+    val hlsBandwidthBps: Long? = null
 )
 
 enum class NetStarThemeMode(val displayName: String) {

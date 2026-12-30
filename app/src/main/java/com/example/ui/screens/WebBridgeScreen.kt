@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Message
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -13,10 +14,13 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,23 +31,34 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -58,31 +74,49 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.SubcomposeAsyncImage
+import com.example.data.local.SpeedDialShortcut
+import com.example.data.local.WebBridgeShortcutStore
 import com.example.data.model.AppSettings
 import com.example.data.model.DetectedStream
 import com.example.data.model.StreamFormat
 import com.example.data.model.StreamHeaderUtils
 import com.example.data.network.AdBlockEngine
 import com.example.data.network.NetStarHttpClient
+import com.example.data.network.StreamSizeProbe
 import com.example.ui.components.FormatBadge
+import com.example.ui.components.tvFocusable
 import com.example.ui.components.tvIconFocusRing
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
 import com.example.ui.theme.StarlightCyan
+import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WebBridgeScreen(
     initialUrl: String,
@@ -96,9 +130,27 @@ fun WebBridgeScreen(
     }
 ) {
     val context = LocalContext.current
-    var addressText by remember { mutableStateOf(initialUrl) }
-    var currentPageUrl by remember { mutableStateOf(initialUrl) }
-    var currentPageTitle by remember { mutableStateOf("Web Bridge") }
+    val scope = rememberCoroutineScope()
+    val shortcutStore = remember { WebBridgeShortcutStore(context.applicationContext) }
+    val shortcuts by shortcutStore.shortcuts.collectAsStateWithLifecycle()
+
+    val startOnHome = remember(initialUrl) {
+        val clean = initialUrl.trim().lowercase()
+        clean.isBlank() ||
+            clean == "about:home" ||
+            clean == "about:blank" ||
+            clean == "https://duckduckgo.com" ||
+            clean == "https://duckduckgo.com/"
+    }
+
+    var showHomeDashboard by remember { mutableStateOf(startOnHome) }
+    var dashboardSearchQuery by remember { mutableStateOf("") }
+    var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var shortcutActionTarget by remember { mutableStateOf<SpeedDialShortcut?>(null) }
+
+    var addressText by remember { mutableStateOf(if (startOnHome) "" else initialUrl) }
+    var currentPageUrl by remember { mutableStateOf(if (startOnHome) "about:home" else initialUrl) }
+    var currentPageTitle by remember { mutableStateOf(if (startOnHome) "Speed Dial" else "Web Bridge") }
     var loadProgress by remember { mutableIntStateOf(0) }
     var sessionBlockedCount by remember { mutableIntStateOf(0) }
     var showStreamsDrawer by remember { mutableStateOf(false) }
@@ -113,7 +165,6 @@ fun WebBridgeScreen(
 
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
-    val duckDuckGoHome = "https://duckduckgo.com/"
 
     val webView = remember {
         WebView(context).apply {
@@ -129,6 +180,19 @@ fun WebBridgeScreen(
         }
     }
 
+    fun sortDetectedStreams() {
+        val sorted = detectedStreams.sortedWith(
+            compareByDescending<DetectedStream> { it.sizeBytes != null && it.sizeBytes > 0L }
+                .thenByDescending { it.sizeBytes ?: -1L }
+                .thenByDescending { it.hlsBandwidthBps != null && it.hlsBandwidthBps > 0L }
+                .thenByDescending { it.hlsBandwidthBps ?: -1L }
+                .thenByDescending { it.sizeLabel?.contains("p", ignoreCase = true) == true }
+                .thenByDescending { it.detectedAtMs }
+        )
+        detectedStreams.clear()
+        detectedStreams.addAll(sorted)
+    }
+
     fun buildHeadersForStream(streamUrl: String, fallbackPageUrl: String = currentPageUrl): Map<String, String> {
         val merged = linkedMapOf<String, String>()
         val pageHeaders = buildPageHeaders(fallbackPageUrl, NetStarHttpClient.DEFAULT_USER_AGENT)
@@ -140,24 +204,68 @@ fun WebBridgeScreen(
             }
             merged[normalized] = value
         }
+        runCatching { CookieManager.getInstance().getCookie(streamUrl) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() && merged.keys.none { k -> k.equals("Cookie", ignoreCase = true) } }
+            ?.let { merged["Cookie"] = it }
         if (merged.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             merged["User-Agent"] = NetStarHttpClient.DEFAULT_USER_AGENT
         }
         return StreamHeaderUtils.sanitizeHeaders(merged)
     }
 
+    fun navigateToUrl(rawInput: String) {
+        val clean = rawInput.trim()
+        if (clean.isBlank()) return
+        val target = normalizeUrl(clean)
+        corsFallbackStream = null
+        corsFallbackReason = null
+        showHomeDashboard = false
+        currentPageUrl = target
+        addressText = target
+        webView.loadUrl(target)
+    }
+
+    fun openHomeDashboard() {
+        corsFallbackStream = null
+        corsFallbackReason = null
+        showStreamsDrawer = false
+        showHomeDashboard = true
+        currentPageTitle = "Speed Dial"
+        addressText = ""
+    }
+
     fun recordDetectedStream(url: String) {
         if (seenUrls.add(url)) {
             val format = AdBlockEngine.detectFormat(url)
+            val isHls = format == StreamFormat.HLS || url.contains(".m3u8", ignoreCase = true)
+            val initialItem = DetectedStream(
+                url = url,
+                format = format,
+                pageTitle = currentPageTitle.ifBlank { "Web Video" },
+                sizeLabel = if (isHls) "Checking HLS..." else "Checking size...",
+                isSizeLoading = true
+            )
             postToMain(webView) {
-                detectedStreams.add(
-                    0,
-                    DetectedStream(
-                        url = url,
-                        format = format,
-                        pageTitle = currentPageTitle.ifBlank { "Web Video" }
-                    )
-                )
+                detectedStreams.add(0, initialItem)
+                sortDetectedStreams()
+            }
+            val headers = buildHeadersForStream(url)
+            scope.launch {
+                val info = StreamSizeProbe.probe(url = url, headers = headers, isHlsHint = isHls)
+                postToMain(webView) {
+                    val idx = detectedStreams.indexOfFirst { it.url == url }
+                    if (idx >= 0) {
+                        val existing = detectedStreams[idx]
+                        detectedStreams[idx] = existing.copy(
+                            sizeBytes = info.sizeBytes,
+                            sizeLabel = info.label,
+                            hlsBandwidthBps = info.hlsBandwidthBps,
+                            isSizeLoading = false
+                        )
+                        sortDetectedStreams()
+                    }
+                }
             }
         }
     }
@@ -227,10 +335,8 @@ fun WebBridgeScreen(
                 request: WebResourceRequest?
             ): Boolean {
                 val reqUrl = request?.url?.toString() ?: return false
-                if (reqUrl.startsWith("magnet:", ignoreCase = true)) {
-                    recordDetectedStream(reqUrl)
-                    onPlayStreamWithHeaders(reqUrl, currentPageTitle, emptyMap())
-                    return true
+                if (reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true)) {
+                    postToMain(webView) { showHomeDashboard = false }
                 }
                 if (settings.adBlockEnabled && settings.blockPopups) {
                     val reason = AdBlockEngine.evaluateRequest(reqUrl, currentPageUrl, settings)
@@ -294,13 +400,16 @@ fun WebBridgeScreen(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                url?.let {
-                    currentPageUrl = it
-                    addressText = it
+                val loadedUrl = url.orEmpty()
+                val pageTitle = view?.title?.takeIf { it.isNotBlank() }
+                if (loadedUrl.startsWith("http://", true) || loadedUrl.startsWith("https://", true)) {
+                    currentPageUrl = loadedUrl
+                    if (!showHomeDashboard) {
+                        addressText = loadedUrl
+                    }
+                    shortcutStore.recordVisit(loadedUrl, pageTitle)
                 }
-                view?.title?.takeIf { it.isNotBlank() }?.let {
-                    currentPageTitle = it
-                }
+                pageTitle?.let { if (!showHomeDashboard) currentPageTitle = it }
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
                 view?.evaluateJavascript(STREAM_ERROR_HOOK_JS, null)
@@ -319,7 +428,7 @@ fun WebBridgeScreen(
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) currentPageTitle = title
+                if (!title.isNullOrBlank() && !showHomeDashboard) currentPageTitle = title
             }
 
             override fun onCreateWindow(
@@ -342,7 +451,9 @@ fun WebBridgeScreen(
     }
 
     DisposableEffect(Unit) {
-        webView.loadUrl(initialUrl)
+        if (!startOnHome) {
+            webView.loadUrl(initialUrl)
+        }
         onDispose {
             webView.stopLoading()
             webView.destroy()
@@ -350,10 +461,18 @@ fun WebBridgeScreen(
     }
 
     BackHandler(enabled = true) {
-        if (webView.canGoBack()) {
+        if (shortcutActionTarget != null) {
+            shortcutActionTarget = null
+        } else if (showAddShortcutDialog) {
+            showAddShortcutDialog = false
+        } else if (showStreamsDrawer) {
+            showStreamsDrawer = false
+        } else if (!showHomeDashboard && webView.canGoBack()) {
             webView.goBack()
             canGoBack = webView.canGoBack()
             canGoForward = webView.canGoForward()
+        } else if (!showHomeDashboard) {
+            openHomeDashboard()
         } else {
             onBack()
         }
@@ -379,10 +498,12 @@ fun WebBridgeScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            if (webView.canGoBack()) {
+                            if (!showHomeDashboard && webView.canGoBack()) {
                                 webView.goBack()
                                 canGoBack = webView.canGoBack()
                                 canGoForward = webView.canGoForward()
+                            } else if (!showHomeDashboard) {
+                                openHomeDashboard()
                             } else {
                                 onBack()
                             }
@@ -393,45 +514,43 @@ fun WebBridgeScreen(
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (canGoBack) "Previous page" else "Close web bridge"
+                            contentDescription = if (!showHomeDashboard && canGoBack) "Previous page" else "Back"
                         )
                     }
                     IconButton(
                         onClick = {
-                            if (webView.canGoForward()) {
+                            if (showHomeDashboard && webView.url?.startsWith("http", true) == true) {
+                                showHomeDashboard = false
+                                addressText = webView.url.orEmpty()
+                            } else if (webView.canGoForward()) {
                                 webView.goForward()
                                 canGoBack = webView.canGoBack()
                                 canGoForward = webView.canGoForward()
                             }
                         },
-                        enabled = canGoForward,
+                        enabled = canGoForward || (showHomeDashboard && webView.url?.startsWith("http", true) == true),
                         modifier = Modifier
                             .tvIconFocusRing()
                             .testTag("web_bridge_forward_button")
                     ) {
+                        val fwdEnabled = canGoForward || (showHomeDashboard && webView.url?.startsWith("http", true) == true)
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = "Forward page",
-                            tint = if (canGoForward) MaterialTheme.colorScheme.onSurface
+                            tint = if (fwdEnabled) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         )
                     }
                     IconButton(
-                        onClick = {
-                            corsFallbackStream = null
-                            corsFallbackReason = null
-                            currentPageUrl = duckDuckGoHome
-                            addressText = duckDuckGoHome
-                            webView.loadUrl(duckDuckGoHome)
-                        },
+                        onClick = { openHomeDashboard() },
                         modifier = Modifier
                             .tvIconFocusRing(focusedBorderColor = StarlightCyan)
                             .testTag("web_bridge_home_button")
                     ) {
                         Icon(
                             Icons.Filled.Home,
-                            contentDescription = "DuckDuckGo Home",
-                            tint = MaterialTheme.colorScheme.primary
+                            contentDescription = "Speed Dial Home",
+                            tint = if (showHomeDashboard) StarlightCyan else MaterialTheme.colorScheme.primary
                         )
                     }
                     OutlinedTextField(
@@ -440,19 +559,16 @@ fun WebBridgeScreen(
                         singleLine = true,
                         placeholder = { Text("Search DuckDuckGo or enter URL...") },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = {
-                            corsFallbackStream = null
-                            corsFallbackReason = null
-                            val target = normalizeUrl(addressText)
-                            webView.loadUrl(target)
-                        }),
+                        keyboardActions = KeyboardActions(onGo = { navigateToUrl(addressText) }),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("web_bridge_address_input")
                     )
                     IconButton(
-                        onClick = { webView.reload() },
+                        onClick = {
+                            if (!showHomeDashboard) webView.reload()
+                        },
                         modifier = Modifier.tvIconFocusRing()
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Reload page")
@@ -524,7 +640,7 @@ fun WebBridgeScreen(
                         color = if (detectedStreams.isNotEmpty()) StarlightCyan else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (loadProgress in 1..99) {
+                if (!showHomeDashboard && loadProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { loadProgress / 100f },
                         color = StarlightCyan,
@@ -537,7 +653,7 @@ fun WebBridgeScreen(
         }
 
         // Native Player CORS/403 Fallback Banner
-        AnimatedVisibility(visible = corsFallbackStream != null) {
+        AnimatedVisibility(visible = corsFallbackStream != null && !showHomeDashboard) {
             val fallback = corsFallbackStream
             if (fallback != null) {
                 Surface(
@@ -617,7 +733,7 @@ fun WebBridgeScreen(
             }
         }
 
-        // Detected Streams Drawer
+        // Detected Streams Drawer (sorted largest file size first)
         AnimatedVisibility(visible = showStreamsDrawer) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -626,7 +742,7 @@ fun WebBridgeScreen(
             ) {
                 if (detectedStreams.isEmpty()) {
                     Text(
-                        text = "Open a page containing direct .mp4, .mkv, .webm, .m3u8, .mpd, or magnet: links to capture them here.",
+                        text = "Open a page containing direct .mp4, .mkv, .webm, .m3u8, or .mpd video streams to capture them here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp)
@@ -635,14 +751,17 @@ fun WebBridgeScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
+                            .height(236.dp)
                             .padding(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(detectedStreams, key = { it.url }) { stream ->
+                            val sizeDisplay = stream.sizeLabel ?: "Size unknown"
+                            val isLargeFile = (stream.sizeBytes ?: 0L) >= 150L * 1024L * 1024L
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = if (isLargeFile) BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.45f)) else null
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -652,15 +771,43 @@ fun WebBridgeScreen(
                                 ) {
                                     FormatBadge(text = stream.format.badge)
                                     Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = stream.url.substringAfterLast('/').ifBlank { stream.url },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stream.url.substringAfterLast('/').substringBefore('?').ifBlank { stream.url },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (stream.isSizeLoading) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(10.dp),
+                                                    strokeWidth = 1.5.dp,
+                                                    color = StarlightCyan
+                                                )
+                                            }
+                                            Text(
+                                                text = sizeDisplay,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = when {
+                                                    isLargeFile -> ShieldEmerald
+                                                    stream.sizeLabel?.contains("p", ignoreCase = true) == true -> StarlightCyan
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                     if (stream.format in setOf(StreamFormat.MP4, StreamFormat.MKV, StreamFormat.WEBM, StreamFormat.MOV)) {
-                                        IconButton(onClick = { onDownloadStream(stream.url, stream.pageTitle) }) {
+                                        IconButton(
+                                            onClick = { onDownloadStream(stream.url, stream.pageTitle) },
+                                            modifier = Modifier.tvIconFocusRing()
+                                        ) {
                                             Icon(Icons.Filled.Download, contentDescription = "Download stream", tint = StarlightCyan)
                                         }
                                     }
@@ -681,14 +828,425 @@ fun WebBridgeScreen(
             }
         }
 
-        // WebView Host
-        AndroidView(
-            factory = { webView },
+        // Main Area: Speed Dial Home Dashboard OR WebView Host
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+        ) {
+            AndroidView(
+                factory = { webView },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (showHomeDashboard) {
+                SpeedDialDashboard(
+                    searchQuery = dashboardSearchQuery,
+                    onSearchQueryChange = { dashboardSearchQuery = it },
+                    onSubmitSearch = { query ->
+                        if (query.isNotBlank()) {
+                            navigateToUrl(query)
+                            dashboardSearchQuery = ""
+                        }
+                    },
+                    shortcuts = shortcuts,
+                    onOpenShortcut = { shortcut -> navigateToUrl(shortcut.url) },
+                    onLongPressShortcut = { shortcut -> shortcutActionTarget = shortcut },
+                    onAddShortcut = { showAddShortcutDialog = true },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                )
+            }
+        }
+    }
+
+    if (showAddShortcutDialog) {
+        AddShortcutDialog(
+            onDismiss = { showAddShortcutDialog = false },
+            onSave = { name, rawUrl ->
+                shortcutStore.addShortcut(name, rawUrl, pinned = true)
+                showAddShortcutDialog = false
+            }
         )
     }
+
+    shortcutActionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { shortcutActionTarget = null },
+            title = { Text(target.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = target.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (target.visitCount > 0) {
+                        Text(
+                            text = "Visited ${target.visitCount} time(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StarlightCyan
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = StarlightCyan)
+                            .combinedClickable(onClick = {
+                                shortcutStore.togglePin(target.id)
+                                shortcutActionTarget = null
+                            })
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (target.isPinned) Icons.Outlined.PushPin else Icons.Filled.PushPin,
+                                contentDescription = null,
+                                tint = StarlightCyan
+                            )
+                            Text(if (target.isPinned) "Unpin Shortcut" else "Pin to Top")
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvFocusable(shape = RoundedCornerShape(12.dp), focusedBorderColor = LiveCrimson)
+                            .combinedClickable(onClick = {
+                                shortcutStore.deleteShortcut(target.id)
+                                shortcutActionTarget = null
+                            })
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = null,
+                                tint = LiveCrimson
+                            )
+                            Text("Delete Shortcut", color = LiveCrimson)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { shortcutActionTarget = null },
+                    modifier = Modifier.tvFocusable(shape = RoundedCornerShape(8.dp))
+                ) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SpeedDialDashboard(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    shortcuts: List<SpeedDialShortcut>,
+    onOpenShortcut: (SpeedDialShortcut) -> Unit,
+    onLongPressShortcut: (SpeedDialShortcut) -> Unit,
+    onAddShortcut: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "NetStar Web Bridge",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Pin favorite sites or search with DuckDuckGo. Streams are detected automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Top Search / URL Bar
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            singleLine = true,
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = StarlightCyan
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotBlank()) {
+                    IconButton(
+                        onClick = { onSubmitSearch(searchQuery) },
+                        modifier = Modifier.tvIconFocusRing(focusedBorderColor = StarlightCyan)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Go",
+                            tint = StarlightCyan
+                        )
+                    }
+                }
+            },
+            placeholder = { Text("Search DuckDuckGo or paste website URL...") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(searchQuery) }),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvFocusable(shape = RoundedCornerShape(16.dp), focusedBorderColor = StarlightCyan)
+                .testTag("speed_dial_search_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Speed Dial & Frequent Sites (${shortcuts.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Hold OK / Long-press to manage",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 112.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .testTag("speed_dial_grid")
+        ) {
+            items(shortcuts, key = { it.id }) { shortcut ->
+                val host = runCatching { Uri.parse(shortcut.url).host.orEmpty() }.getOrDefault("")
+                val faviconUrl = if (host.isNotBlank()) {
+                    "https://www.google.com/s2/favicons?sz=128&domain=$host"
+                } else ""
+                val initial = shortcut.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W"
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (shortcut.isPinned) StarlightCyan.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .tvFocusable(shape = RoundedCornerShape(16.dp), focusedBorderColor = StarlightCyan)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown &&
+                                ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_MENU
+                            ) {
+                                onLongPressShortcut(shortcut)
+                                true
+                            } else false
+                        }
+                        .combinedClickable(
+                            onClick = { onOpenShortcut(shortcut) },
+                            onLongClick = { onLongPressShortcut(shortcut) }
+                        )
+                        .testTag("speed_dial_tile_${shortcut.id}")
+                ) {
+                    Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+                        if (shortcut.isPinned) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = "Pinned",
+                                tint = AmberGold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(14.dp)
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(StarlightCyan.copy(alpha = 0.14f))
+                            ) {
+                                if (faviconUrl.isNotBlank()) {
+                                    SubcomposeAsyncImage(
+                                        model = faviconUrl,
+                                        contentDescription = shortcut.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape),
+                                        error = {
+                                            Text(
+                                                text = initial,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = StarlightCyan
+                                            )
+                                        }
+                                    )
+                                } else {
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = StarlightCyan
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = shortcut.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "add_shortcut_tile") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, StarlightCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .tvFocusable(shape = RoundedCornerShape(16.dp), focusedBorderColor = StarlightCyan)
+                        .combinedClickable(onClick = onAddShortcut)
+                        .testTag("speed_dial_add_button")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize().padding(10.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(StarlightCyan.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add Shortcut",
+                                tint = StarlightCyan,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Add Shortcut",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StarlightCyan,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddShortcutDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    val valid = remember(url) { WebBridgeShortcutStore.normalizeUrl(url) != null }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Shortcut") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Shortcut Name") },
+                    placeholder = { Text("e.g. Archive Movies") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shortcut_name_input")
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Website URL") },
+                    placeholder = { Text("https://example.com") },
+                    isError = url.isNotBlank() && !valid,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shortcut_url_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name.trim(), url.trim()) },
+                enabled = valid,
+                modifier = Modifier
+                    .tvFocusable(shape = RoundedCornerShape(999.dp))
+                    .testTag("shortcut_save_button")
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.tvFocusable(shape = RoundedCornerShape(999.dp))
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 private fun isAdaptiveStreamUrl(raw: String): Boolean {
@@ -732,7 +1290,7 @@ private fun normalizeUrl(raw: String): String {
     val clean = raw.trim()
     return when {
         clean.startsWith("http://", true) || clean.startsWith("https://", true) -> clean
-        clean.contains('.') -> "https://$clean"
+        clean.contains('.') && !clean.contains(' ') -> "https://$clean"
         else -> "https://duckduckgo.com/?q=${java.net.URLEncoder.encode(clean, "UTF-8")}"
     }
 }
