@@ -91,6 +91,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +108,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -239,17 +241,33 @@ fun WebBridgeScreen(
         }
     }
 
+    val density = LocalDensity.current
     val cursorEnabledState = androidx.compose.runtime.rememberUpdatedState(cursorEnabled)
     val showHomeDashboardState = androidx.compose.runtime.rememberUpdatedState(showHomeDashboard)
+    var heldDpadKeys by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val cursorHandlerRef = remember { mutableStateOf<(android.view.KeyEvent) -> Boolean>({ false }) }
 
     val webView = remember {
         object : WebView(context) {
             override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-                // Only intercept D-pad keys when virtual cursor mode is actively ON.
-                // When cursor mode is OFF (keypad mode), pass every D-pad event straight to WebView/toolbar.
-                if (cursorEnabledState.value) {
-                    return super.dispatchKeyEvent(event)
+                // When Cursor Mode is ON, strictly intercept D-pad & OK/Enter before WebView sees them
+                // so the webpage never scrolls or shifts link focus while moving the virtual cursor.
+                if (cursorEnabledState.value && !showHomeDashboardState.value) {
+                    return when (event.keyCode) {
+                        android.view.KeyEvent.KEYCODE_DPAD_UP,
+                        android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                        android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                        android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                        android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                        android.view.KeyEvent.KEYCODE_ENTER,
+                        android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            cursorHandlerRef.value(event)
+                            true
+                        }
+                        else -> super.dispatchKeyEvent(event)
+                    }
                 }
+                // When Cursor Mode is OFF (keypad mode), pass all D-pad events directly to WebView/toolbar.
                 val isDpadUpDown = event.action == android.view.KeyEvent.ACTION_DOWN &&
                     event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP
                 if (isDpadUpDown && !showHomeDashboardState.value && scrollY <= 2) {
@@ -302,13 +320,6 @@ fun WebBridgeScreen(
         }
     }
 
-    LaunchedEffect(cursorEnabled, showHomeDashboard) {
-        if (!showHomeDashboard && !cursorEnabled) {
-            delay(40L)
-            focusWebViewForKeypad()
-        }
-    }
-
     fun exitCustomFullscreen() {
         val callback = customViewCallback
         customFullscreenView = null
@@ -327,6 +338,130 @@ fun WebBridgeScreen(
         }
         downEvent.recycle()
         upEvent.recycle()
+    }
+
+    fun handleCursorKeyEvent(nativeEvent: android.view.KeyEvent): Boolean {
+        if (!cursorEnabledState.value || showHomeDashboardState.value) return false
+        val code = nativeEvent.keyCode
+        val edgeThresholdPx = with(density) { 60.dp.toPx() }
+        val tapNudgePx = with(density) { 14.dp.toPx() }
+        val maxX = (webContainerWidthPx - 12f).coerceAtLeast(12f)
+        val maxY = (webContainerHeightPx - 12f).coerceAtLeast(12f)
+        return when (code) {
+            android.view.KeyEvent.KEYCODE_DPAD_UP,
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+            android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (nativeEvent.action == android.view.KeyEvent.ACTION_DOWN) {
+                    if (nativeEvent.repeatCount == 0) {
+                        when (code) {
+                            android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                                if (cursorY <= 16f && webView.scrollY <= 0) {
+                                    heldDpadKeys = emptySet()
+                                    runCatching { toolbarSearchFocusRequester.requestFocus() }
+                                    return true
+                                }
+                                cursorY = (cursorY - tapNudgePx).coerceAtLeast(12f)
+                                if (cursorY <= edgeThresholdPx && webView.canScrollVertically(-1)) {
+                                    webView.scrollBy(0, -with(density) { 28.dp.roundToPx() })
+                                }
+                            }
+                            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                cursorY = (cursorY + tapNudgePx).coerceAtMost(maxY)
+                                if (cursorY >= webContainerHeightPx - edgeThresholdPx && webView.canScrollVertically(1)) {
+                                    webView.scrollBy(0, with(density) { 28.dp.roundToPx() })
+                                }
+                            }
+                            android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                cursorX = (cursorX - tapNudgePx).coerceAtLeast(12f)
+                                if (cursorX <= edgeThresholdPx && webView.canScrollHorizontally(-1)) {
+                                    webView.scrollBy(-with(density) { 28.dp.roundToPx() }, 0)
+                                }
+                            }
+                            android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                cursorX = (cursorX + tapNudgePx).coerceAtMost(maxX)
+                                if (cursorX >= webContainerWidthPx - edgeThresholdPx && webView.canScrollHorizontally(1)) {
+                                    webView.scrollBy(with(density) { 28.dp.roundToPx() }, 0)
+                                }
+                            }
+                        }
+                        heldDpadKeys = heldDpadKeys + code
+                    }
+                } else if (nativeEvent.action == android.view.KeyEvent.ACTION_UP) {
+                    heldDpadKeys = heldDpadKeys - code
+                }
+                true
+            }
+            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+            android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                if (nativeEvent.action == android.view.KeyEvent.ACTION_DOWN && nativeEvent.repeatCount == 0) {
+                    dispatchCursorTapAt(cursorX, cursorY)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    cursorHandlerRef.value = { ev -> handleCursorKeyEvent(ev) }
+
+    // Clear held cursor keys whenever cursor mode turns OFF or leaves webpage view
+    LaunchedEffect(cursorEnabled, showHomeDashboard) {
+        if (!cursorEnabled || showHomeDashboard) {
+            heldDpadKeys = emptySet()
+            isCursorFocused = false
+        }
+    }
+
+    // Frame-rate-independent continuous cursor movement with smooth acceleration while D-pad is held
+    val isAnyCursorKeyHeld = heldDpadKeys.isNotEmpty()
+    LaunchedEffect(cursorEnabled, showHomeDashboard, isAnyCursorKeyHeld) {
+        if (!cursorEnabled || showHomeDashboard || !isAnyCursorKeyHeld) return@LaunchedEffect
+        val densityPx = density.density
+        val edgeThresholdPx = 60f * densityPx
+        val baseSpeedPx = 320f * densityPx
+        val maxSpeedPx = 1150f * densityPx
+        val baseScrollPx = 380f * densityPx
+        val extraScrollPx = 560f * densityPx
+        var holdElapsedSec = 0f
+        var lastFrameNanos = withFrameNanos { it }
+        while (cursorEnabled && !showHomeDashboard && heldDpadKeys.isNotEmpty()) {
+            val now = withFrameNanos { it }
+            val dt = ((now - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            lastFrameNanos = now
+            holdElapsedSec += dt
+            val accel = (holdElapsedSec / 0.55f).coerceIn(0f, 1f)
+            val stepPx = (baseSpeedPx + (maxSpeedPx - baseSpeedPx) * (accel * accel)) * dt
+            val scrollStepPx = ((baseScrollPx + extraScrollPx * accel) * dt).toInt().coerceAtLeast(1)
+            val maxX = (webContainerWidthPx - 12f).coerceAtLeast(12f)
+            val maxY = (webContainerHeightPx - 12f).coerceAtLeast(12f)
+            val activeKeys = heldDpadKeys
+            if (android.view.KeyEvent.KEYCODE_DPAD_UP in activeKeys) {
+                cursorY = (cursorY - stepPx).coerceAtLeast(12f)
+                if (cursorY <= edgeThresholdPx && webView.canScrollVertically(-1)) {
+                    webView.scrollBy(0, -scrollStepPx)
+                }
+            }
+            if (android.view.KeyEvent.KEYCODE_DPAD_DOWN in activeKeys) {
+                cursorY = (cursorY + stepPx).coerceAtMost(maxY)
+                if (cursorY >= webContainerHeightPx - edgeThresholdPx && webView.canScrollVertically(1)) {
+                    webView.scrollBy(0, scrollStepPx)
+                }
+            }
+            if (android.view.KeyEvent.KEYCODE_DPAD_LEFT in activeKeys) {
+                cursorX = (cursorX - stepPx).coerceAtLeast(12f)
+                if (cursorX <= edgeThresholdPx && webView.canScrollHorizontally(-1)) {
+                    webView.scrollBy(-scrollStepPx, 0)
+                }
+            }
+            if (android.view.KeyEvent.KEYCODE_DPAD_RIGHT in activeKeys) {
+                cursorX = (cursorX + stepPx).coerceAtMost(maxX)
+                if (cursorX >= webContainerWidthPx - edgeThresholdPx && webView.canScrollHorizontally(1)) {
+                    webView.scrollBy(scrollStepPx, 0)
+                }
+            }
+        }
     }
 
     fun injectYouTubeAdBlockIfNeeded(view: WebView?, url: String?) {
@@ -780,11 +915,16 @@ fun WebBridgeScreen(
                         IconButton(
                             onClick = {
                                 val next = !cursorEnabled
+                                heldDpadKeys = emptySet()
                                 cursorEnabled = next
                                 if (next) {
                                     runCatching { webCursorFocusRequester.requestFocus() }
                                 } else {
-                                    focusWebViewForKeypad()
+                                    // Cursor mode OFF: restore WebView focusability & explicitly hand focus to toolbar URL bar
+                                    webView.isFocusable = true
+                                    webView.isFocusableInTouchMode = true
+                                    isCursorFocused = false
+                                    runCatching { toolbarSearchFocusRequester.requestFocus() }
                                 }
                             },
                             modifier = Modifier
@@ -1090,7 +1230,8 @@ fun WebBridgeScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Virtual Mouse Cursor Overlay Layer for Android TV D-Pad website control
+            // Virtual Mouse Cursor Overlay Layer for Android TV D-Pad website control.
+            // Completely omitted (non-focusable, View.GONE equivalent) when Cursor Mode is OFF.
             if (!showHomeDashboard && cursorEnabled) {
                 Box(
                     modifier = Modifier
@@ -1101,64 +1242,15 @@ fun WebBridgeScreen(
                             } else Modifier
                         )
                         .focusRequester(webCursorFocusRequester)
-                        .onFocusChanged { isCursorFocused = it.isFocused }
+                        .onFocusChanged { state ->
+                            isCursorFocused = state.isFocused
+                            if (!state.isFocused) {
+                                heldDpadKeys = emptySet()
+                            }
+                        }
                         .focusable()
                         .onPreviewKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            val repeat = ev.nativeKeyEvent.repeatCount
-                            val step = when {
-                                repeat >= 8 -> 48f
-                                repeat >= 2 -> 34f
-                                else -> 22f
-                            }
-                            val edgeMargin = 48f
-                            val scrollStep = if (repeat >= 3) 140 else 95
-                            when (ev.nativeKeyEvent.keyCode) {
-                                android.view.KeyEvent.KEYCODE_DPAD_UP -> {
-                                    if (cursorY <= edgeMargin) {
-                                        if (webView.scrollY > 0) {
-                                            webView.scrollBy(0, -scrollStep)
-                                            cursorY = (cursorY - 8f).coerceAtLeast(12f)
-                                        } else {
-                                            // At very top edge: release focus back up to toolbar address bar
-                                            runCatching { toolbarSearchFocusRequester.requestFocus() }
-                                        }
-                                    } else {
-                                        cursorY = (cursorY - step).coerceAtLeast(12f)
-                                    }
-                                    true
-                                }
-                                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    val maxY = (webContainerHeightPx - 12f).coerceAtLeast(12f)
-                                    if (cursorY >= webContainerHeightPx - edgeMargin) {
-                                        webView.scrollBy(0, scrollStep)
-                                    }
-                                    cursorY = (cursorY + step).coerceAtMost(maxY)
-                                    true
-                                }
-                                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                    if (cursorX <= edgeMargin) {
-                                        webView.scrollBy(-scrollStep, 0)
-                                    }
-                                    cursorX = (cursorX - step).coerceAtLeast(12f)
-                                    true
-                                }
-                                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    val maxX = (webContainerWidthPx - 12f).coerceAtLeast(12f)
-                                    if (cursorX >= webContainerWidthPx - edgeMargin) {
-                                        webView.scrollBy(scrollStep, 0)
-                                    }
-                                    cursorX = (cursorX + step).coerceAtMost(maxX)
-                                    true
-                                }
-                                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
-                                android.view.KeyEvent.KEYCODE_ENTER,
-                                android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    dispatchCursorTapAt(cursorX, cursorY)
-                                    true
-                                }
-                                else -> false
-                            }
+                            handleCursorKeyEvent(ev.nativeKeyEvent)
                         }
                         .testTag("web_bridge_tv_cursor_layer")
                 ) {
