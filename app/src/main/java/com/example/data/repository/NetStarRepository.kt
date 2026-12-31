@@ -22,7 +22,9 @@ import com.example.data.network.ExtensionManifestFetcher
 import com.example.data.network.M3uParser
 import com.example.data.network.ResolvedMetadata
 import com.example.data.seed.SeedCatalog
+import android.database.sqlite.SQLiteBlobTooBigException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -30,8 +32,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,9 +56,16 @@ class NetStarRepository(context: Context) {
     private val _catalogDescriptors = MutableStateFlow(loadCatalogDescriptors())
     val catalogDescriptors: StateFlow<Map<String, CatalogPageDescriptor>> = _catalogDescriptors.asStateFlow()
 
+    private val liveChannelsWriteMutex = Mutex()
+
     val continueWatching: Flow<List<ContinueWatchingEntity>> = dao.observeContinueWatching()
     val watchlistIds: Flow<Set<String>> = dao.observeWatchlistIds().map { it.toSet() }
-    val liveChannels: Flow<List<LiveChannelEntity>> = dao.observeLiveChannels()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val liveChannels: Flow<List<LiveChannelEntity>> = database.invalidationTracker
+        .createFlow("live_channels", emitInitialState = true)
+        .conflate()
+        .mapLatest { loadAllLiveChannelsSafely() }
+        .flowOn(Dispatchers.IO)
     val extensions: Flow<List<ExtensionEntity>> = dao.observeExtensions()
     val downloads: Flow<List<DownloadEntity>> = dao.observeDownloads()
     val customMedia: Flow<List<CustomMediaEntity>> = dao.observeCustomMedia()
@@ -67,6 +81,7 @@ class NetStarRepository(context: Context) {
         // Keep CNCVerse Bridge strictly for stream URLs & Live TV (never rely on it for movie/series metadata)
         dao.deleteAddonCatalogByProvider("CNCVerse Bridge")
         dao.deleteLegacyBuiltinChannels()
+        runCatching { dao.pruneOversizedLiveChannels() }
 
         SeedCatalog.seedExtensions().forEach { ext ->
             if (dao.countExtensionById(ext.id) == 0) {
@@ -95,6 +110,40 @@ class NetStarRepository(context: Context) {
         ch.copy(
             catalogName = separatedBucket,
             country = ch.country.ifBlank { "BRIDGE" }
+        )
+    }
+
+    private suspend fun loadAllLiveChannelsSafely(): List<LiveChannelEntity> {
+        return try {
+            dao.getAllLiveChannelsSafely(pageSize = 200)
+        } catch (_: SQLiteBlobTooBigException) {
+            runCatching { dao.pruneOversizedLiveChannels() }
+            runCatching { dao.getAllLiveChannelsSafely(pageSize = 100) }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun sanitizeLiveChannelForDb(channel: LiveChannelEntity): LiveChannelEntity? {
+        val cleanUrl = channel.streamUrl.trim()
+        if (cleanUrl.isEmpty() || cleanUrl.length > 4096) return null
+        val cleanLogo = channel.logoUrl
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) && it.length <= 2048 }
+        val cleanHeaders = channel.headersJson
+            ?.takeIf { it.isNotBlank() && it.length <= 8192 }
+        val cleanDrmKey = channel.drmLicenseKey
+            ?.takeIf { it.isNotBlank() && it.length <= 2048 }
+        val cleanDrmType = channel.drmLicenseType
+            ?.takeIf { it.isNotBlank() && it.length <= 128 }
+        return channel.copy(
+            name = channel.name.take(256),
+            category = channel.category.take(128),
+            catalogName = channel.catalogName.take(128),
+            streamUrl = cleanUrl,
+            logoUrl = cleanLogo,
+            sourcePlaylist = channel.sourcePlaylist.take(160),
+            drmLicenseType = cleanDrmType,
+            drmLicenseKey = cleanDrmKey,
+            headersJson = cleanHeaders
         )
     }
 
@@ -137,12 +186,12 @@ class NetStarRepository(context: Context) {
                                 normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                             } else {
                                 sync.liveChannels
-                            }).filterNot { it.id in hiddenIds }
-                            targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
-                                dao.deleteNonFavoriteChannelsByPlaylist(pl)
-                            }
-                            if (targetChannels.isNotEmpty()) {
-                                dao.upsertLiveChannels(targetChannels)
+                            })
+                                .filterNot { it.id in hiddenIds }
+                                .mapNotNull { sanitizeLiveChannelForDb(it) }
+                            val playlists = targetChannels.map { it.sourcePlaylist }.distinct()
+                            liveChannelsWriteMutex.withLock {
+                                dao.replaceChannelsForPlaylists(playlists, targetChannels)
                             }
                             syncedPlaylists++
                         }
@@ -407,22 +456,31 @@ class NetStarRepository(context: Context) {
             catalogName = resolvedCatalog,
             favoriteIds = favIds
         )
-        if (channels.isEmpty()) {
+        val sanitized = channels.mapNotNull { sanitizeLiveChannelForDb(it) }
+        if (sanitized.isEmpty()) {
             Result.failure(IllegalArgumentException("No valid stream URLs found in M3U content"))
         } else {
-            dao.upsertLiveChannels(channels)
-            Result.success(channels.size)
+            liveChannelsWriteMutex.withLock {
+                dao.upsertLiveChannels(sanitized)
+            }
+            Result.success(sanitized.size)
         }
     }
 
     suspend fun deleteLiveChannel(id: String) {
         addHiddenLiveChannelId(id)
-        dao.deleteLiveChannel(id)
+        liveChannelsWriteMutex.withLock {
+            dao.deleteLiveChannel(id)
+        }
     }
 
     suspend fun restoreLiveChannel(channel: LiveChannelEntity) {
         removeHiddenLiveChannelId(channel.id)
-        dao.upsertLiveChannels(listOf(channel))
+        sanitizeLiveChannelForDb(channel)?.let { safe ->
+            liveChannelsWriteMutex.withLock {
+                dao.upsertLiveChannels(listOf(safe))
+            }
+        }
     }
 
     private fun getHiddenLiveChannelIds(): Set<String> {
@@ -463,12 +521,12 @@ class NetStarRepository(context: Context) {
                     normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                 } else {
                     sync.liveChannels
-                }).filterNot { it.id in hiddenIds }
-                targetChannels.map { it.sourcePlaylist }.distinct().forEach { pl ->
-                    dao.deleteNonFavoriteChannelsByPlaylist(pl)
-                }
-                if (targetChannels.isNotEmpty()) {
-                    dao.upsertLiveChannels(targetChannels)
+                })
+                    .filterNot { it.id in hiddenIds }
+                    .mapNotNull { sanitizeLiveChannelForDb(it) }
+                val playlists = targetChannels.map { it.sourcePlaylist }.distinct()
+                liveChannelsWriteMutex.withLock {
+                    dao.replaceChannelsForPlaylists(playlists, targetChannels)
                 }
             }
             if (isCncBridge) {

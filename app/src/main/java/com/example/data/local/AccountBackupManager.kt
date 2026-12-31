@@ -104,8 +104,7 @@ object AccountBackupManager {
         val watchIds = watchlist.map { it.mediaId }.toSet()
         val allCustomMedia = dao.getAllCustomMedia()
         val favoriteMediaSnapshots = allCustomMedia.filter { it.id in watchIds }
-        val allLive = dao.getAllLiveChannels()
-        val favoriteLive = allLive.filter { it.isFavorite }
+        val favoriteLive = dao.getFavoriteLiveChannels()
         val deletedIds = hiddenChannelsPrefs.getStringSet(KEY_HIDDEN_IDS, emptySet()).orEmpty()
         val addons = dao.getAllExtensions()
         val speedDialPrefs = context.getSharedPreferences(SPEED_DIAL_PREFS, Context.MODE_PRIVATE)

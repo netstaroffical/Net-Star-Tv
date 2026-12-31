@@ -8,6 +8,10 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val isReleaseAbiSplitEnabled = gradle.startParameter.taskNames.any {
+  it.contains("release", ignoreCase = true) && !it.contains("bundle", ignoreCase = true)
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -42,8 +46,9 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -68,9 +73,30 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  splits {
+    abi {
+      // Split release APKs into mobile/TV ARM ABIs only (excluding x86/x86_64 and universal APK).
+      // Kept off for debug builds so x86_64 emulators continue to run normally.
+      isEnable = isReleaseAbiSplitEnabled
+      reset()
+      include("armeabi-v7a", "arm64-v8a")
+      isUniversalApk = false
+    }
+  }
   packaging {
     jniLibs {
+      // Compress native libraries (especially libVLC .so binaries) inside the APK.
+      useLegacyPackaging = true
       pickFirsts.addAll(listOf("**/libc++_shared.so", "**/libvlc.so"))
+    }
+    resources {
+      excludes += listOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "DebugProbesKt.bin",
+        "kotlin-tooling-metadata.json"
+      )
     }
   }
 }
@@ -96,12 +122,14 @@ dependencies {
   // implementation(libs.androidx.camera.core)
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
-  implementation(libs.androidx.compose.material.icons.core)
+  // Transitive via material-icons-extended (avoid duplicate direct declaration).
+  // implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  implementation(libs.androidx.compose.ui.tooling.preview)
+  // No @Preview composables in main sources; tooling stays debugImplementation only.
+  // implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.datastore.preferences)
@@ -136,7 +164,8 @@ dependencies {
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
-  implementation(libs.kotlinx.coroutines.core)
+  // Transitive via kotlinx-coroutines-android (avoid duplicate direct declaration).
+  // implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
