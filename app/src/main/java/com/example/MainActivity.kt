@@ -83,7 +83,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -106,8 +109,6 @@ import com.example.ui.components.LocalDpadHighlightActive
 import com.example.ui.components.LocalIsTvMode
 import com.example.ui.components.MagnetBridgeDialog
 import com.example.ui.components.QuickPlayDialog
-import com.example.ui.components.StaticLogoSplashScreen
-import com.example.ui.components.VideoSplashScreen
 import com.example.ui.components.tvFocusable
 import com.example.ui.components.tvIconFocusRing
 import com.example.ui.navigation.Routes
@@ -121,6 +122,7 @@ import com.example.ui.screens.LiveTvScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ViewAllGridScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SmartSourcesScreen
 import com.example.ui.screens.WebBridgeScreen
 import com.example.ui.state.NetStarViewModel
 import com.example.ui.theme.NetStarTheme
@@ -159,7 +161,6 @@ class MainActivity : ComponentActivity() {
     private val viewModel: NetStarViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -246,7 +247,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickPlayDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
-    var showVideoSplash by remember { mutableStateOf(true) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
 
     val isTelevision = remember(context) {
         val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
@@ -294,10 +295,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
         }
     }
 
-    // Periodic foreground auto-reload every 10 minutes when enabled
+    // Periodic foreground auto-reload every 6 hours when enabled
     LaunchedEffect(uiState.settings.autoReloadEnabled) {
         while (uiState.settings.autoReloadEnabled) {
-            delay(10 * 60 * 1000L)
+            delay(NetStarViewModel.AUTO_RELOAD_INTERVAL_MS)
             viewModel.syncAllEnabledSources(showFeedback = false)
         }
     }
@@ -305,6 +306,48 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showNavigationChrome = currentRoute in topLevelRoutes
+
+    BackHandler(
+        enabled = currentRoute == Routes.HOME &&
+            activePlayerRequest == null &&
+            !showQuickPlayDialog &&
+            !showAccountDialog &&
+            pendingMagnet == null &&
+            !showExitConfirmDialog
+    ) {
+        showExitConfirmDialog = true
+    }
+
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            title = { Text("Exit NetStar TV?") },
+            text = { Text("Are you sure you want to close the app?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        (context as? ComponentActivity)?.finish()
+                    },
+                    modifier = Modifier
+                        .tvFocusable(shape = RoundedCornerShape(10.dp))
+                        .testTag("confirm_exit_yes")
+                ) {
+                    Text("Yes")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showExitConfirmDialog = false },
+                    modifier = Modifier
+                        .tvFocusable(shape = RoundedCornerShape(10.dp))
+                        .testTag("confirm_exit_no")
+                ) {
+                    Text("No")
+                }
+            }
+        )
+    }
 
     val activeDownloadCount = remember(uiState.downloads) {
         uiState.downloads.count {
@@ -627,6 +670,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.openWebBridge()
                                     navController.navigate(Routes.WEB_BRIDGE)
                                 },
+                                onOpenSmartSources = {
+                                    navController.navigate(Routes.SMART_SOURCES)
+                                },
                                 onOpenAccount = { showAccountDialog = true },
                                 onOpenVpn = {
                                     val msg = VpnLauncher.launchOneTouchVpn(context, uiState.settings.preferredVpnPackage)
@@ -862,7 +908,8 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onExportBackupToUri = { uri -> viewModel.exportBackupToUri(context, uri) },
                                 onRestoreBackupFromUri = { uri -> viewModel.restoreBackupFromUri(context, uri) },
                                 onSaveQuickLocalBackup = viewModel::saveQuickLocalBackup,
-                                onRestoreQuickLocalBackup = viewModel::restoreQuickLocalBackup
+                                onRestoreQuickLocalBackup = viewModel::restoreQuickLocalBackup,
+                                onOpenSmartSources = { navController.navigate(Routes.SMART_SOURCES) }
                             )
                         }
 
@@ -993,6 +1040,21 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                             )
                         }
 
+                        composable(Routes.SMART_SOURCES) {
+                            SmartSourcesScreen(
+                                settings = uiState.settings,
+                                onPlayStreamWithHeaders = { url, title, headers ->
+                                    viewModel.playDirectOrMagnet(
+                                        rawUrl = url,
+                                        title = title,
+                                        headers = headers,
+                                        preferredEngine = VideoPlayerEngine.EXO_PLAYER
+                                    )
+                                },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
                         composable(Routes.PLAYER) {
                             val req = activePlayerRequest
                             if (req != null) {
@@ -1025,15 +1087,6 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
             }
         }
 
-        AnimatedVisibility(
-            visible = showVideoSplash && effectiveIsTv,
-            exit = fadeOut(animationSpec = tween(durationMillis = 320))
-        ) {
-            VideoSplashScreen(
-                videoResId = R.raw.splash_screen_tv,
-                onFinished = { showVideoSplash = false }
-            )
-        }
         }
     }
 }

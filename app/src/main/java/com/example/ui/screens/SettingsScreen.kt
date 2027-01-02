@@ -25,19 +25,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
@@ -69,8 +74,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
@@ -84,6 +91,8 @@ import com.example.ui.components.NetStarArtwork
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatBytes
 import com.example.ui.components.tvFocusable
+import com.example.ui.components.tvIconFocusRing
+import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.ShieldEmeraldContainer
 import com.example.ui.theme.isNetStarDarkTheme
@@ -124,11 +133,23 @@ fun SettingsScreen(
     onExportBackupToUri: (Uri) -> Unit = {},
     onRestoreBackupFromUri: (Uri) -> Unit = {},
     onSaveQuickLocalBackup: () -> Unit = {},
-    onRestoreQuickLocalBackup: () -> Unit = {}
+    onRestoreQuickLocalBackup: () -> Unit = {},
+    onOpenSmartSources: () -> Unit = {}
 ) {
+    val settingsContext = LocalContext.current
+    val smartSourceStore = remember(settingsContext) { com.example.data.local.SmartSourceStore(settingsContext.applicationContext) }
+    var smartSources by remember { mutableStateOf(smartSourceStore.loadSources()) }
+    var smartSourceNameInput by remember { mutableStateOf("") }
+    var smartSourceUrlInput by remember { mutableStateOf("") }
+    var smartSourceFeedback by remember { mutableStateOf<String?>(null) }
+    var openFolder by remember { mutableStateOf<SettingsFolder?>(null) }
     var dohInput by remember(settings.dohProviderUrl) { mutableStateOf(settings.dohProviderUrl) }
     var whitelistInput by remember { mutableStateOf("") }
     val isDark = isNetStarDarkTheme(settings.themeMode)
+
+    BackHandler(enabled = openFolder != null) {
+        openFolder = null
+    }
 
     LaunchedEffect(Unit) {
         onRefreshBackupSummary()
@@ -153,27 +174,148 @@ fun SettingsScreen(
         contentPadding = PaddingValues(bottom = 110.dp)
     ) {
         item(key = "settings_header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Dark Mode, 12 Themes, VPN, DoH / HTTPS, Ad-Shield & About",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (openFolder == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Select a folder to manage preferences",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { openFolder = null },
+                        modifier = Modifier
+                            .tvIconFocusRing()
+                            .testTag("settings_folder_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Settings folders",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = openFolder!!.title,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        if (openFolder == null) {
+            item(key = "settings_folders_list") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SettingsFolderCard(
+                        icon = Icons.Filled.Palette,
+                        title = SettingsFolder.APPEARANCE.title,
+                        subtitle = "${settings.themeMode.displayName} • 12 accent themes",
+                        accent = MaterialTheme.colorScheme.primary,
+                        tag = "settings_folder_appearance",
+                        onClick = { openFolder = SettingsFolder.APPEARANCE }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.VideoSettings,
+                        title = SettingsFolder.PLAYBACK.title,
+                        subtitle = "${settings.preferredPlayerEngine.label} • ${settings.defaultPlaybackSpeed}x • Auto-reload 6h",
+                        accent = MaterialTheme.colorScheme.secondary,
+                        tag = "settings_folder_playback",
+                        onClick = { openFolder = SettingsFolder.PLAYBACK }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.Language,
+                        title = SettingsFolder.SOURCES.title,
+                        subtitle = "${smartSources.size} saved website source${if (smartSources.size == 1) "" else "s"}",
+                        accent = ShieldEmerald,
+                        tag = "settings_folder_sources",
+                        onClick = { openFolder = SettingsFolder.SOURCES }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.VpnKey,
+                        title = SettingsFolder.NETWORK.title,
+                        subtitle = if (settings.dohEnabled) "DoH ON • VPN & HTTPS" else "VPN, DoH & HTTPS links",
+                        accent = MaterialTheme.colorScheme.primary,
+                        tag = "settings_folder_network",
+                        onClick = { openFolder = SettingsFolder.NETWORK }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.Shield,
+                        title = SettingsFolder.ADBLOCK.title,
+                        subtitle = if (settings.adBlockEnabled) "Shield ON • ${settings.blockedCount} blocked" else "Shield OFF • Whitelist & rules",
+                        accent = ShieldEmerald,
+                        tag = "settings_folder_adblock",
+                        onClick = { openFolder = SettingsFolder.ADBLOCK }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.Backup,
+                        title = SettingsFolder.BACKUP.title,
+                        subtitle = "Favorites, deleted, Speed Dial, add-ons & profile",
+                        accent = MaterialTheme.colorScheme.primary,
+                        tag = "settings_folder_backup",
+                        onClick = { openFolder = SettingsFolder.BACKUP }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.DeleteSweep,
+                        title = SettingsFolder.LIBRARY.title,
+                        subtitle = "${formatBytes(storageUsedBytes)} offline • $continueWatchingCount continue watching",
+                        accent = MaterialTheme.colorScheme.secondary,
+                        tag = "settings_folder_library",
+                        onClick = { openFolder = SettingsFolder.LIBRARY }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.VideoSettings,
+                        title = SettingsFolder.FORMATS.title,
+                        subtitle = "12 supported formats • Media3 ExoPlayer & VLC",
+                        accent = MaterialTheme.colorScheme.primary,
+                        tag = "settings_folder_formats",
+                        onClick = { openFolder = SettingsFolder.FORMATS }
+                    )
+                    SettingsFolderCard(
+                        icon = Icons.Filled.Info,
+                        title = SettingsFolder.ABOUT.title,
+                        subtitle = "NetStar TV v${BuildConfig.VERSION_NAME} • Created by MRKK",
+                        accent = MaterialTheme.colorScheme.primary,
+                        tag = "settings_folder_about",
+                        onClick = { openFolder = SettingsFolder.ABOUT }
+                    )
+                }
             }
         }
 
         // Display Mode (System / Dark / AMOLED / Light) + 12 Custom Multi-Color Themes
-        item(key = "themes_section") {
+        if (openFolder == SettingsFolder.APPEARANCE) item(key = "themes_section") {
             SectionHeader(
                 title = "Appearance & Themes",
                 subtitle = "Choose System, Dark, AMOLED true black, or Light mode + 12 accent themes",
@@ -332,7 +474,7 @@ fun SettingsScreen(
         }
 
         // One-Touch VPN, DoH & HTTPS Links Section
-        item(key = "network_security_section") {
+        if (openFolder == SettingsFolder.NETWORK) item(key = "network_security_section") {
             SectionHeader(
                 title = "VPN, DoH & HTTPS Security",
                 subtitle = "One-touch Proton VPN launcher, DNS-over-HTTPS & encrypted links",
@@ -478,7 +620,7 @@ fun SettingsScreen(
         }
 
         // Ad-Blocker Shield Card
-        item(key = "adblock_section") {
+        if (openFolder == SettingsFolder.ADBLOCK) item(key = "adblock_section") {
             SectionHeader(
                 title = "Ad-Blocker Shield",
                 subtitle = "Blocks ads, trackers, popups & miners in Web Bridge",
@@ -577,7 +719,7 @@ fun SettingsScreen(
         }
 
         // Playback Engine Section
-        item(key = "playback_section") {
+        if (openFolder == SettingsFolder.PLAYBACK) item(key = "playback_section") {
             SectionHeader(
                 title = "Playback & Formats",
                 subtitle = "Media3 ExoPlayer hardware & decoding options",
@@ -633,7 +775,7 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    SettingToggleRow("Auto-Reload Live TV & Addons", "Refreshes on launch, resume & reconnect (TV & mobile)", settings.autoReloadEnabled, onAutoReloadChange)
+                    SettingToggleRow("Auto-Reload Live TV & Addons", "Refreshes on app open, bridge changes & every 6 hours", settings.autoReloadEnabled, onAutoReloadChange)
                     SettingToggleRow("Auto-Update Addons & Repos", "Syncs enabled addons, bridges & playlists automatically", settings.autoUpdateReposEnabled, onAutoUpdateReposChange)
                     OutlinedButton(
                         onClick = onSyncNow,
@@ -659,8 +801,136 @@ fun SettingsScreen(
             }
         }
 
+        // Sources -> Smart Sources (Lazy-loading Website Scraper & Auto Video Sniffer)
+        if (openFolder == SettingsFolder.SOURCES) item(key = "smart_sources_settings_section") {
+            SectionHeader(
+                title = "Sources · Smart Sources",
+                subtitle = "Save any website URL to browse lazily with pagination & auto video stream detection",
+                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("settings_smart_sources_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Website Sources (${smartSources.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Separate from Web Bridge, .ns plugins & M3U",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = onOpenSmartSources,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .tvFocusable(shape = RoundedCornerShape(10.dp))
+                                .testTag("settings_open_smart_sources")
+                        ) {
+                            Text("Open")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = smartSourceNameInput,
+                        onValueChange = { smartSourceNameInput = it },
+                        label = { Text("Source name (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_smart_source_name")
+                    )
+                    OutlinedTextField(
+                        value = smartSourceUrlInput,
+                        onValueChange = { smartSourceUrlInput = it; smartSourceFeedback = null },
+                        label = { Text("Paste website URL") },
+                        placeholder = { Text("https://example.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_smart_source_url")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                smartSourceStore.addSource(smartSourceNameInput, smartSourceUrlInput)
+                                    .onSuccess {
+                                        smartSources = smartSourceStore.loadSources()
+                                        smartSourceNameInput = ""
+                                        smartSourceUrlInput = ""
+                                        smartSourceFeedback = "Saved ${it.name}"
+                                    }
+                                    .onFailure { err ->
+                                        smartSourceFeedback = err.message ?: "Invalid URL"
+                                    }
+                            },
+                            enabled = com.example.data.local.SmartSourceStore.normalizeUrl(smartSourceUrlInput) != null,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                .testTag("settings_save_smart_source")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save Website")
+                        }
+                        smartSourceFeedback?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    smartSources.forEach { src ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenSmartSources)
+                                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(src.name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(src.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(
+                                    onClick = { smartSources = smartSourceStore.removeSource(src.id) },
+                                    modifier = Modifier.tvIconFocusRing()
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove ${src.name}", tint = LiveCrimson)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Account Backup & Restore (Local Storage)
-        item(key = "account_backup_section") {
+        if (openFolder == SettingsFolder.BACKUP) item(key = "account_backup_section") {
             SectionHeader(
                 title = "Account Backup & Restore",
                 subtitle = "Movies & Live TV favorites, deleted channels, Speed Dial, add-ons, profile picture & name",
@@ -828,7 +1098,7 @@ fun SettingsScreen(
         }
 
         // Library & Privacy
-        item(key = "library_section") {
+        if (openFolder == SettingsFolder.LIBRARY) item(key = "library_section") {
             SectionHeader(
                 title = "Library & Privacy",
                 modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
@@ -870,8 +1140,48 @@ fun SettingsScreen(
             }
         }
 
+        // Universal Format Engine (moved from Addons, Magnet removed)
+        if (openFolder == SettingsFolder.FORMATS) item(key = "formats_section") {
+            val formats = listOf("HLS .m3u8", "DASH .mpd", "Smooth .ism", "RTSP", "MP4", "MKV", "WebM", "MOV", "AVI", "MPEG-TS", "FLV", "SRT / VTT")
+            SectionHeader(
+                title = "Universal Format Engine",
+                subtitle = "Supported streaming & media formats (Media3 ExoPlayer & VLC)",
+                modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("settings_formats_card")
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    formats.forEach { fmt ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = fmt,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // About Net Star TV (last section in Settings)
-        item(key = "about_section") {
+        if (openFolder == SettingsFolder.ABOUT) item(key = "about_section") {
             SectionHeader(
                 title = "About",
                 modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
@@ -891,7 +1201,7 @@ fun SettingsScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         NetStarArtwork(
-                            drawableRes = R.drawable.net_star_icon_1798489308689,
+                            drawableRes = R.drawable.netstar_logo,
                             imageUrl = null,
                             contentDescription = "NetStar TV",
                             modifier = Modifier
@@ -949,5 +1259,83 @@ private fun SettingToggleRow(
             onCheckedChange = onCheckedChange,
             modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier
         )
+    }
+}
+
+private enum class SettingsFolder(val title: String) {
+    APPEARANCE("Appearance & Themes"),
+    PLAYBACK("Playback & Formats"),
+    SOURCES("Sources"),
+    NETWORK("VPN, DoH & HTTPS Security"),
+    ADBLOCK("Ad-Blocker Shield"),
+    BACKUP("Account Backup & Restore"),
+    LIBRARY("Library & Privacy"),
+    FORMATS("Universal Format Engine"),
+    ABOUT("About")
+}
+
+@Composable
+private fun SettingsFolderCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .tvFocusable(shape = RoundedCornerShape(16.dp), focusedScale = 1.02f)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = "Open $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

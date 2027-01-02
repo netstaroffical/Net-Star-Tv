@@ -268,7 +268,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     fun onAppResumed() {
         val autoReload = uiState.value.settings.autoReloadEnabled
         val elapsed = System.currentTimeMillis() - _lastSyncedAtMs.value
-        if (autoReload && elapsed > 120_000L) {
+        if (autoReload && elapsed >= AUTO_RELOAD_INTERVAL_MS) {
             syncAllEnabledSources(showFeedback = false)
         }
     }
@@ -909,6 +909,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
             repository.addOrSyncExtension(url, type, customName, catalogName)
                 .onSuccess { msg -> emitFeedback(msg) }
                 .onFailure { err -> emitFeedback(err.message ?: "Sync failed") }
+            _lastSyncedAtMs.value = System.currentTimeMillis()
             _isSyncingExtension.value = false
         }
     }
@@ -916,7 +917,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
     fun setExtensionEnabled(id: String, enabled: Boolean) {
         viewModelScope.launch {
             repository.setExtensionEnabled(id, enabled)
-            if (enabled) syncAllEnabledSources(showFeedback = false)
+            syncAllEnabledSources(showFeedback = false)
         }
     }
 
@@ -924,6 +925,7 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.deleteExtension(id)
             emitFeedback("Extension removed")
+            syncAllEnabledSources(showFeedback = false)
         }
     }
 
@@ -1285,5 +1287,9 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     fun emitFeedback(message: String) {
         _feedback.tryEmit(UiFeedback(message))
+    }
+
+    companion object {
+        const val AUTO_RELOAD_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
 }

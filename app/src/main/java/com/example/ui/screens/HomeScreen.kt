@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -130,6 +131,7 @@ fun HomeScreen(
     onSyncAll: () -> Unit,
     onOpenQuickPlay: () -> Unit,
     onOpenWebBridge: () -> Unit,
+    onOpenSmartSources: () -> Unit = {},
     onOpenAccount: () -> Unit,
     onOpenVpn: () -> Unit,
     onGoToLiveTv: () -> Unit,
@@ -480,7 +482,7 @@ fun HomeScreen(
                                 )
                             } else {
                                 NetStarArtwork(
-                                    drawableRes = R.drawable.net_star_icon_1798489308689,
+                                    drawableRes = R.drawable.netstar_logo,
                                     imageUrl = null,
                                     contentDescription = stringResource(R.string.cd_app_logo),
                                     modifier = Modifier.fillMaxSize()
@@ -718,6 +720,18 @@ fun HomeScreen(
                         accent = ShieldEmerald,
                         onClick = onOpenWebBridge,
                         tag = "quick_action_web_bridge",
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
+                        }
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.TravelExplore,
+                        label = "Smart Sources",
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenSmartSources,
+                        tag = "quick_action_smart_sources",
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
                         }

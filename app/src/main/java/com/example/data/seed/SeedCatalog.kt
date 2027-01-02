@@ -9,15 +9,14 @@ object SeedCatalog {
     const val DEFAULT_BRIDGE_CNCVERSE_URL = "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"
     const val M3U_TAMIL_URL = "https://iptv-org.github.io/iptv/languages/tam.m3u"
     const val M3U_MALAYALAM_URL = "https://iptv-org.github.io/iptv/languages/mal.m3u"
-    const val M3U_KIDS_URL = "https://iptv-org.github.io/iptv/categories/kids.m3u"
 
-    val defaultLiveTvCategories: List<String> = listOf("Tamil", "Malayalam", "Kids")
+    val defaultLiveTvCategories: List<String> = listOf("Tamil", "Malayalam")
 
     /**
      * Default real sources:
      * - AIOMetadata (default live metadata & catalogs addon)
      * - CNCVerse Bridge (strictly playable stream URLs & Bridge Live TV catalog)
-     * - Tamil, Malayalam & Kids IPTV M3U playlists (live HTTPS auto-fetch)
+     * - Tamil & Malayalam IPTV M3U playlists (live HTTPS auto-fetch)
      */
     fun seedExtensions(): List<ExtensionEntity> = listOf(
         ExtensionEntity(
@@ -67,19 +66,6 @@ object SeedCatalog {
             typeName = ExtensionType.M3U_PLAYLIST.name,
             endpointUrl = M3U_MALAYALAM_URL,
             description = "Default Malayalam IPTV playlist fetched live from iptv-org.",
-            isEnabled = true,
-            itemCount = 0,
-            lastSyncedAt = 0L,
-            statusMessage = "Pending sync"
-        ),
-        ExtensionEntity(
-            id = "ext_m3u_kids",
-            name = "Kids Live TV",
-            catalogName = "Kids",
-            version = "M3U",
-            typeName = ExtensionType.M3U_PLAYLIST.name,
-            endpointUrl = M3U_KIDS_URL,
-            description = "Default Kids IPTV playlist fetched live from iptv-org.",
             isEnabled = true,
             itemCount = 0,
             lastSyncedAt = 0L,

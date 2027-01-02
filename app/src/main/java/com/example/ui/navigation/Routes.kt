@@ -12,6 +12,7 @@ object Routes {
     const val VIEW_ALL = "view_all/{sectionKey}"
     const val PLAYER = "player"
     const val WEB_BRIDGE = "web_bridge"
+    const val SMART_SOURCES = "smart_sources"
 
     fun detail(mediaId: String): String = "detail/$mediaId"
     fun viewAll(sectionKey: String): String =

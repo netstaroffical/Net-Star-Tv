@@ -328,7 +328,7 @@ class ExtensionManifestFetcher {
                         val statusSummary = buildString {
                             append("Online (${response.code})")
                             if (mediaFromBridge.isNotEmpty()) append(" · ${mediaFromBridge.size} videos")
-                            if (liveFromBridge.isNotEmpty()) append(" · ${liveFromBridge.size} Live → Others")
+                            if (liveFromBridge.isNotEmpty()) append(" · ${liveFromBridge.size} Live → Bridge")
                         }
                         val ext = ExtensionEntity(
                             id = resolvedId,
@@ -337,7 +337,7 @@ class ExtensionManifestFetcher {
                             version = "HTTP",
                             typeName = ExtensionType.TORRENT_BRIDGE.name,
                             endpointUrl = bridgeBase,
-                            description = "Bridge supports MP4/MKV/AVI/MOV/Torrent & Live TV → Others",
+                            description = "Bridge supports MP4/MKV/AVI/MOV/Torrent & Live TV → Bridge",
                             isEnabled = true,
                             itemCount = (mediaFromBridge.size + liveFromBridge.size).coerceAtLeast(1),
                             lastSyncedAt = System.currentTimeMillis(),
@@ -510,7 +510,7 @@ class ExtensionManifestFetcher {
                 }
 
                 val finalCatalogName = when {
-                    isLiveCatalog && routeLiveToOthers -> "Others"
+                    isLiveCatalog && routeLiveToOthers -> "Bridge"
                     !overrideCatalogName.isNullOrBlank() &&
                         overrideCatalogName != "Movies & Series" &&
                         !overrideCatalogName.equals(name, ignoreCase = true) -> overrideCatalogName
@@ -1110,7 +1110,7 @@ class ExtensionManifestFetcher {
             version = "JSON",
             typeName = preferredType.name,
             endpointUrl = url,
-            description = "Loaded ${items.size} items${if (liveChannels.isNotEmpty()) ", ${liveChannels.size} live → Others" else ""} from JSON feed",
+            description = "Loaded ${items.size} items${if (liveChannels.isNotEmpty()) ", ${liveChannels.size} live → Bridge" else ""} from JSON feed",
             isEnabled = true,
             itemCount = items.size + liveChannels.size,
             lastSyncedAt = System.currentTimeMillis(),
@@ -1120,7 +1120,7 @@ class ExtensionManifestFetcher {
             extension = ext,
             liveChannels = liveChannels,
             catalogItems = items,
-            message = "Loaded ${items.size} feed items${if (liveChannels.isNotEmpty()) " & ${liveChannels.size} live → Others" else ""}"
+            message = "Loaded ${items.size} feed items${if (liveChannels.isNotEmpty()) " & ${liveChannels.size} live → Bridge" else ""}"
         )
     }
 

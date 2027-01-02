@@ -107,14 +107,32 @@ fun LiveTvScreen(
     listState: LazyListState = rememberLazyListState()
 ) {
     var showImportDialog by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
+    val searchFocusRequester = remember { FocusRequester() }
     val restoreFocusRequester = remember { FocusRequester() }
 
-    val channelBuckets = remember(channels) {
-        channels.associate { ch ->
+    val visibleChannels = remember(channels) {
+        channels.filterNot { ch ->
+            val isBridge = ch.country.equals("BRIDGE", ignoreCase = true) ||
+                ch.sourcePlaylist.contains("·") ||
+                ch.sourcePlaylist.contains("bridge", ignoreCase = true) ||
+                ch.streamUrl.startsWith("netstar-stream://") ||
+                ch.catalogName.equals("Bridge", ignoreCase = true) ||
+                M3uParser.isJioTvPlusLabel(ch.sourcePlaylist) ||
+                M3uParser.isJioTvPlusLabel(ch.catalogName)
+            !isBridge && M3uParser.isReligiousChannel(ch.name, ch.category, ch.streamUrl)
+        }
+    }
+
+    val channelBuckets = remember(visibleChannels) {
+        visibleChannels.associate { ch ->
             val isBridgeChannel = ch.country.equals("BRIDGE", ignoreCase = true) ||
                 ch.sourcePlaylist.contains("·") ||
                 ch.sourcePlaylist.contains("bridge", ignoreCase = true) ||
-                ch.streamUrl.startsWith("netstar-stream://")
+                ch.streamUrl.startsWith("netstar-stream://") ||
+                ch.catalogName.equals("Bridge", ignoreCase = true) ||
+                M3uParser.isJioTvPlusLabel(ch.sourcePlaylist) ||
+                M3uParser.isJioTvPlusLabel(ch.catalogName)
             val bucket = if (isBridgeChannel) {
                 val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
                 val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
@@ -124,26 +142,40 @@ fun LiveTvScreen(
                     addonOrPlaylistName = srcAddon
                 )
             } else {
-                val cleanCat = M3uParser.cleanLabelOrNull(ch.catalogName)
-                if (cleanCat != null && !cleanCat.equals("Others", ignoreCase = true)) {
-                    cleanCat
-                } else {
-                    val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
-                    val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
-                    M3uParser.resolveChannelCatalog(
-                        rawGroup = ch.category,
-                        sourceCatalogName = srcCatalog,
-                        addonOrPlaylistName = srcAddon
-                    )
+                val playlistLower = ch.sourcePlaylist.lowercase()
+                when {
+                    playlistLower.contains("tamil") -> "Tamil"
+                    playlistLower.contains("malayalam") -> "Malayalam"
+                    else -> {
+                        val cleanCat = M3uParser.cleanLabelOrNull(ch.catalogName)
+                        if (cleanCat != null && !cleanCat.equals("Others", ignoreCase = true)) {
+                            cleanCat
+                        } else {
+                            val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "").trim().ifBlank { null }
+                            val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
+                            M3uParser.resolveChannelCatalog(
+                                rawGroup = ch.category,
+                                sourceCatalogName = srcCatalog,
+                                addonOrPlaylistName = srcAddon
+                            )
+                        }
+                    }
                 }
             }
             ch.id to bucket
         }
     }
 
-    val categories = remember(channels, channelBuckets) {
-        val coreM3u = listOf("Tamil", "Malayalam", "Kids")
-        val bridgeAndOther = channelBuckets.values
+    val categories = remember(visibleChannels, channelBuckets) {
+        val coreM3u = buildList {
+            add("Tamil")
+            add("Malayalam")
+            if (channelBuckets.values.any { it.equals("Kids", ignoreCase = true) }) {
+                add("Kids")
+            }
+            add("Bridge")
+        }
+        val otherBuckets = channelBuckets.values
             .filter { it.isNotBlank() && it !in coreM3u && !it.equals("Others", ignoreCase = true) }
             .distinct()
             .sorted()
@@ -152,14 +184,14 @@ fun LiveTvScreen(
             add("All")
             add("Favorites")
             addAll(coreM3u)
-            addAll(bridgeAndOther)
+            addAll(otherBuckets)
             if (hasOthers) add("Others")
         }
     }
 
-    val filteredChannels = remember(channels, channelBuckets, searchQuery, selectedCategory) {
+    val filteredChannels = remember(visibleChannels, channelBuckets, searchQuery, selectedCategory) {
         val q = searchQuery.trim().lowercase()
-        channels.filter { ch ->
+        visibleChannels.filter { ch ->
             val bucket = channelBuckets[ch.id] ?: ch.catalogName
             val matchCat = when (selectedCategory) {
                 "All" -> true
@@ -179,7 +211,7 @@ fun LiveTvScreen(
         val targetId = restoreFocusChannelId ?: return@LaunchedEffect
         val idx = filteredChannels.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
-            val headerOffset = if (isSyncing) 4 else 3
+            val headerOffset = 2 + (if (isSyncing) 1 else 0) + (if (searchExpanded) 1 else 0)
             runCatching { listState.scrollToItem(headerOffset + idx) }
             delay(80L)
             runCatching { restoreFocusRequester.requestFocus() }
@@ -248,8 +280,29 @@ fun LiveTvScreen(
                         LivePulseBadge()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
+                                onClick = {
+                                    if (searchExpanded) {
+                                        searchExpanded = false
+                                        if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+                                    } else {
+                                        searchExpanded = true
+                                    }
+                                },
+                                modifier = Modifier
+                                    .tvIconFocusRing()
+                                    .testTag("live_search_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (searchExpanded) Icons.Filled.Close else Icons.Filled.Search,
+                                    contentDescription = if (searchExpanded) "Close search" else "Search Live TV",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
                                 onClick = onRefreshPlaylists,
-                                modifier = Modifier.testTag("live_refresh_button")
+                                modifier = Modifier
+                                    .tvIconFocusRing()
+                                    .testTag("live_refresh_button")
                             ) {
                                 if (isSyncing) {
                                     CircularProgressIndicator(
@@ -283,7 +336,7 @@ fun LiveTvScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "${channels.size} channels · Tamil, Malayalam, Kids & Bridge Live TV",
+                            text = "${visibleChannels.size} channels · Tamil, Malayalam & Bridge Live TV",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -303,26 +356,38 @@ fun LiveTvScreen(
             }
         }
 
-        item(key = "live_search") {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search Tamil, Malayalam, Kids, or Bridge Live TV...") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = if (searchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+        if (searchExpanded) {
+            item(key = "live_search") {
+                LaunchedEffect(Unit) {
+                    runCatching { searchFocusRequester.requestFocus() }
+                }
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Search Tamil, Malayalam, or Bridge Live TV...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                if (searchQuery.isNotEmpty()) {
+                                    onSearchQueryChange("")
+                                } else {
+                                    searchExpanded = false
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = if (searchQuery.isNotEmpty()) "Clear search" else "Close search")
                         }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("live_search_input")
-            )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .focusRequester(searchFocusRequester)
+                        .testTag("live_search_input")
+                )
+            }
         }
 
         item(key = "live_categories") {
@@ -336,8 +401,8 @@ fun LiveTvScreen(
                 ) { idx ->
                     val category = categories[idx]
                     val count = when (category) {
-                        "All" -> channels.size
-                        "Favorites" -> channels.count { it.isFavorite }
+                        "All" -> visibleChannels.size
+                        "Favorites" -> visibleChannels.count { it.isFavorite }
                         else -> channelBuckets.values.count { it.equals(category, ignoreCase = true) }
                     }
                     FilterChip(
@@ -366,9 +431,16 @@ fun LiveTvScreen(
             item(key = "live_empty") {
                 EmptyStatePanel(
                     icon = Icons.Filled.LiveTv,
-                    title = if (isSyncing) "Loading Live TV playlists..." else "No channels in $selectedCategory",
-                    subtitle = if (isSyncing) "Fetching Tamil, Malayalam & Kids M3U channels from iptv-org."
-                    else "Tap Refresh to sync default playlists or import your own M3U/M3U8 URL.",
+                    title = when {
+                        isSyncing -> "Loading Live TV playlists..."
+                        selectedCategory == "Bridge" -> "Bridge catalog is empty"
+                        else -> "No channels in $selectedCategory"
+                    },
+                    subtitle = when {
+                        isSyncing -> "Fetching Tamil & Malayalam M3U channels from iptv-org."
+                        selectedCategory == "Bridge" -> "JioTV+ stays in its own catalogs. Other Live TV added to the Bridge will appear here."
+                        else -> "Tap Refresh to sync default playlists or import your own M3U/M3U8 URL."
+                    },
                     actionLabel = if (isSyncing) null else "Refresh Playlists",
                     onAction = if (isSyncing) null else onRefreshPlaylists
                 )

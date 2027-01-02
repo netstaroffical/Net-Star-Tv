@@ -77,11 +77,49 @@ class NetStarRepository(context: Context) {
         dao.deleteExtension("ext_builtin_iptv_starter")
         dao.deleteExtension("ext_db_cinemeta")
         dao.deleteExtension("ext_builtin_torrserver")
+        dao.deleteExtension("ext_m3u_kids")
         dao.deleteAddonCatalogByProvider("Cinemeta Movie Database")
         // Keep CNCVerse Bridge strictly for stream URLs & Live TV (never rely on it for movie/series metadata)
         dao.deleteAddonCatalogByProvider("CNCVerse Bridge")
         dao.deleteLegacyBuiltinChannels()
+        dao.deleteNonFavoriteChannelsByPlaylist("Kids Live TV")
         runCatching { dao.pruneOversizedLiveChannels() }
+        runCatching {
+            val existing = loadAllLiveChannelsSafely()
+            val religiousM3uIds = existing
+                .filter { !isBridgeLiveChannel(it) && M3uParser.isReligiousChannel(it.name, it.category, it.streamUrl) }
+                .map { it.id }
+            if (religiousM3uIds.isNotEmpty()) {
+                liveChannelsWriteMutex.withLock {
+                    religiousM3uIds.chunked(200).forEach { chunk ->
+                        dao.deleteLiveChannelsByIds(chunk)
+                    }
+                }
+            }
+            val bridgeUpdates = existing
+                .filter { isBridgeLiveChannel(it) }
+                .mapNotNull { ch ->
+                    val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "")
+                        .trim()
+                        .ifBlank { null }
+                    val srcAddon = ch.sourcePlaylist.substringBefore("·").trim().ifBlank { null }
+                    val expectedCatalog = M3uParser.resolveBridgeCatalog(
+                        rawGroup = ch.category,
+                        sourceCatalogName = srcCatalog ?: ch.catalogName,
+                        addonOrPlaylistName = srcAddon
+                    )
+                    if (!ch.catalogName.equals(expectedCatalog, ignoreCase = false)) {
+                        ch.copy(catalogName = expectedCatalog, country = ch.country.ifBlank { "BRIDGE" })
+                    } else null
+                }
+            if (bridgeUpdates.isNotEmpty()) {
+                liveChannelsWriteMutex.withLock {
+                    bridgeUpdates.chunked(200).forEach { chunk ->
+                        dao.upsertLiveChannels(chunk)
+                    }
+                }
+            }
+        }
 
         SeedCatalog.seedExtensions().forEach { ext ->
             if (dao.countExtensionById(ext.id) == 0) {
@@ -95,6 +133,16 @@ class NetStarRepository(context: Context) {
         )
     }
 
+    private fun isBridgeLiveChannel(ch: LiveChannelEntity): Boolean {
+        return ch.country.equals("BRIDGE", ignoreCase = true) ||
+            ch.sourcePlaylist.contains("·") ||
+            ch.sourcePlaylist.contains("bridge", ignoreCase = true) ||
+            ch.streamUrl.startsWith("netstar-stream://") ||
+            ch.catalogName.equals("Bridge", ignoreCase = true) ||
+            M3uParser.isJioTvPlusLabel(ch.sourcePlaylist) ||
+            M3uParser.isJioTvPlusLabel(ch.catalogName)
+    }
+
     private fun normalizeBridgeChannels(
         channels: List<LiveChannelEntity>,
         addonName: String
@@ -102,13 +150,13 @@ class NetStarRepository(context: Context) {
         val srcCatalog = ch.sourcePlaylist.substringAfter("·", missingDelimiterValue = "")
             .trim()
             .ifBlank { null }
-        val separatedBucket = M3uParser.resolveBridgeCatalog(
+        val resolvedBucket = M3uParser.resolveBridgeCatalog(
             rawGroup = ch.category,
             sourceCatalogName = srcCatalog ?: ch.catalogName,
             addonOrPlaylistName = addonName
         )
         ch.copy(
-            catalogName = separatedBucket,
+            catalogName = resolvedBucket,
             country = ch.country.ifBlank { "BRIDGE" }
         )
     }
@@ -185,7 +233,9 @@ class NetStarRepository(context: Context) {
                             val targetChannels = (if (type != ExtensionType.M3U_PLAYLIST) {
                                 normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                             } else {
-                                sync.liveChannels
+                                sync.liveChannels.filterNot {
+                                    M3uParser.isReligiousChannel(it.name, it.category, it.streamUrl)
+                                }
                             })
                                 .filterNot { it.id in hiddenIds }
                                 .mapNotNull { sanitizeLiveChannelForDb(it) }
@@ -520,7 +570,9 @@ class NetStarRepository(context: Context) {
                 val targetChannels = (if (type != ExtensionType.M3U_PLAYLIST) {
                     normalizeBridgeChannels(sync.liveChannels, sync.extension.name)
                 } else {
-                    sync.liveChannels
+                    sync.liveChannels.filterNot {
+                        M3uParser.isReligiousChannel(it.name, it.category, it.streamUrl)
+                    }
                 })
                     .filterNot { it.id in hiddenIds }
                     .mapNotNull { sanitizeLiveChannelForDb(it) }

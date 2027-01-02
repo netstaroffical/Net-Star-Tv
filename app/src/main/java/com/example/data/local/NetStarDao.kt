@@ -92,6 +92,9 @@ interface NetStarDao {
     @Query("DELETE FROM live_channels WHERE id = :id")
     suspend fun deleteLiveChannel(id: String)
 
+    @Query("DELETE FROM live_channels WHERE id IN (:ids)")
+    suspend fun deleteLiveChannelsByIds(ids: List<String>)
+
     @Query("DELETE FROM live_channels WHERE sourcePlaylist = :playlistName AND isFavorite = 0")
     suspend fun deleteNonFavoriteChannelsByPlaylist(playlistName: String)
 

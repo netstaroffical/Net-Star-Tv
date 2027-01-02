@@ -229,7 +229,7 @@ fun KidsScreen(
                 EmptyStatePanel(
                     icon = Icons.Filled.ChildCare,
                     title = if (isSyncing) "Loading Kids Live TV..." else "No Kids channels loaded yet",
-                    subtitle = "Auto-fetching from iptv-org categories/kids.m3u. Tap Reload to try again.",
+                    subtitle = "Add your own Kids M3U playlist or addon from Live TV or Addons.",
                     actionLabel = if (isSyncing) null else "Reload Now",
                     onAction = if (isSyncing) null else onRefresh
                 )

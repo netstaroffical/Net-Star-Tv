@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
@@ -58,7 +59,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -94,6 +98,7 @@ fun ExploreScreen(
     onFocusRestored: (itemId: String) -> Unit = {}
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
+    var selectedExtension by remember { mutableStateOf<ExtensionEntity?>(null) }
     val restoreFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(restoreFocusItemId) {
@@ -111,6 +116,34 @@ fun ExploreScreen(
                 onAddOrSyncExtension(url, type, name, catalogName)
                 showAddDialog = false
             }
+        )
+    }
+
+    selectedExtension?.let { current ->
+        val liveExt = extensions.firstOrNull { it.id == current.id } ?: current
+        val extType = runCatching { ExtensionType.valueOf(liveExt.typeName) }
+            .getOrDefault(ExtensionType.STREMIO_ADDON)
+        AddonDetailDialog(
+            extension = liveExt,
+            typeLabel = extType.label,
+            onDismiss = { selectedExtension = null },
+            onToggle = { enabled -> onToggleExtension(liveExt.id, enabled) },
+            onSync = if (liveExt.endpointUrl.startsWith("http")) {
+                {
+                    onAddOrSyncExtension(
+                        liveExt.endpointUrl,
+                        extType,
+                        liveExt.name,
+                        liveExt.catalogName.ifBlank { null }
+                    )
+                }
+            } else null,
+            onDelete = if (!liveExt.id.startsWith("ext_builtin_")) {
+                {
+                    onDeleteExtension(liveExt.id)
+                    selectedExtension = null
+                }
+            } else null
         )
     }
 
@@ -305,6 +338,7 @@ fun ExploreScreen(
             ExtensionRowCard(
                 extension = ext,
                 typeLabel = extType.label,
+                onOpenDetails = { selectedExtension = ext },
                 onToggle = { enabled -> onToggleExtension(ext.id, enabled) },
                 onSync = if (ext.endpointUrl.startsWith("http")) {
                     { onAddOrSyncExtension(ext.endpointUrl, extType, ext.name, ext.catalogName.ifBlank { null }) }
@@ -318,31 +352,6 @@ fun ExploreScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
             )
         }
-
-        // Supported Formats Matrix
-        item(key = "formats_header") {
-            SectionHeader(
-                title = "Universal Format Engine",
-                subtitle = "Built on Android Media3 ExoPlayer",
-                modifier = Modifier.padding(top = 22.dp, bottom = 10.dp)
-            )
-        }
-
-        item(key = "formats_chips") {
-            val formats = listOf("HLS .m3u8", "DASH .mpd", "Smooth .ism", "RTSP", "MP4", "MKV", "WebM", "MOV", "AVI", "MPEG-TS", "FLV", "SRT / VTT", "Magnet Bridge")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                formats.forEach { fmt ->
-                    FormatBadge(
-                        text = fmt,
-                        contentColor = if (fmt.contains("Magnet")) StellarViolet else StarlightCyan
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -350,6 +359,7 @@ fun ExploreScreen(
 private fun ExtensionRowCard(
     extension: ExtensionEntity,
     typeLabel: String,
+    onOpenDetails: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onSync: (() -> Unit)?,
     onDelete: (() -> Unit)?,
@@ -366,7 +376,12 @@ private fun ExtensionRowCard(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .tvFocusable(shape = RoundedCornerShape(16.dp), focusedScale = 1.01f)
+            .clickable(onClick = onOpenDetails)
+            .testTag("addon_card_${extension.id}")
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -572,4 +587,193 @@ private fun AddExtensionDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun AddonDetailDialog(
+    extension: ExtensionEntity,
+    typeLabel: String,
+    onDismiss: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onSync: (() -> Unit)?,
+    onDelete: (() -> Unit)?
+) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    val lastSyncedLabel = remember(extension.lastSyncedAt) {
+        if (extension.lastSyncedAt <= 0L) {
+            "Not synced yet"
+        } else {
+            val fmt = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault())
+            fmt.format(java.util.Date(extension.lastSyncedAt))
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Icon(Icons.Filled.Extension, contentDescription = null, tint = StarlightCyan)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = extension.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (extension.isEnabled) "Enabled" else "Disabled",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (extension.isEnabled) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FormatBadge(text = typeLabel, contentColor = StellarViolet)
+                    if (extension.catalogName.isNotBlank()) {
+                        FormatBadge(text = extension.catalogName, contentColor = StarlightCyan)
+                    }
+                    if (extension.version.isNotBlank()) {
+                        FormatBadge(text = "v${extension.version.removePrefix("v")}", contentColor = AmberGold)
+                    }
+                }
+                if (extension.description.isNotBlank()) {
+                    Text(
+                        text = extension.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                AddonDetailRow(label = "Status", value = extension.statusMessage.ifBlank { "Ready" }, valueColor = ShieldEmerald)
+                AddonDetailRow(label = "Items Loaded", value = "${extension.itemCount}")
+                AddonDetailRow(label = "Last Synced", value = lastSyncedLabel)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Endpoint URL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = extension.endpointUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(extension.endpointUrl))
+                                copied = true
+                            },
+                            modifier = Modifier.tvIconFocusRing()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = "Copy URL",
+                                tint = if (copied) ShieldEmerald else StarlightCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Active",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Switch(
+                        checked = extension.isEnabled,
+                        onCheckedChange = onToggle
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onSync != null) {
+                    Button(
+                        onClick = onSync,
+                        modifier = Modifier
+                            .tvFocusable(shape = RoundedCornerShape(10.dp))
+                            .testTag("addon_detail_sync")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sync")
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocusable(shape = RoundedCornerShape(10.dp))
+                ) {
+                    Text("Close")
+                }
+            }
+        },
+        dismissButton = {
+            if (onDelete != null) {
+                TextButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .tvFocusable(shape = RoundedCornerShape(10.dp))
+                        .testTag("addon_detail_delete")
+                ) {
+                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun AddonDetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 12.dp)
+        )
+    }
 }

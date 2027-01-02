@@ -27,35 +27,83 @@ object M3uParser {
      * 3. Source addon/playlist name (e.g., "CNCVerse Bridge").
      * 4. Only falls back to "Others" if ALL of the above are missing/blank/"null".
      */
-    private val reservedM3uCatalogs = setOf("tamil", "malayalam", "kids")
+    private val religiousCategoryRegex = Regex(
+        """\b(religious|religion|devotional|spiritual|faith|bhakti|bhakthi|gospel|christian|christianity|islamic|islam|muslim|quran|hindu|hinduism|sikh|gurbani|buddhist|buddhism|catholic|church|bible|prayer|vedic|sanatan)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val religiousNameRegex = Regex(
+        """\b(god\s*tv|jesus|christ|christian|gospel|bible|church|catholic|shalom|shekinah|goodness\s*tv|power\s*vision|powervision|angel\s*tv|madha\s*tv|velankanni|nambikkai|aseervatham|aradana|subhavaartha|divine\s*tv|mercy\s*tv|grace\s*tv|harvest\s*tv|heaven\s*tv|holy\s*tv|peace\s*tv|qtv|makkah|madinah|quran|islamic|bhakti|bhakthi|aarti|satsang|sanskar|aastha|divya|ishwar|sadhna|shraddha|dharma|gurbani|darshan|devotional|religious|spiritual|maharishi|iskcon|sai\s*tv|shirdi|tirupati|svbc|sri\s*sankara|sankara\s*tv|haribhakti|kripalu|jw\s*tv|ewtn|tbn|hope\s*channel|3abn|daystar|sonlife|cbn)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
-     * Resolves the Live TV grouping bucket strictly for Bridge Live TV (e.g., CNCVerse / Jio Tv +).
-     * Never mixes bridge channels into M3U "Tamil", "Malayalam", or "Kids" catalogs.
+     * Detects religious/devotional channels from M3U category or display name.
+     */
+    fun isReligiousChannel(
+        name: String,
+        category: String? = null,
+        streamUrl: String? = null
+    ): Boolean {
+        val cleanCat = cleanLabelOrNull(category).orEmpty()
+        if (cleanCat.isNotEmpty() && religiousCategoryRegex.containsMatchIn(cleanCat)) {
+            return true
+        }
+        val cleanName = name.trim()
+        if (cleanName.isNotEmpty() && religiousNameRegex.containsMatchIn(cleanName)) {
+            return true
+        }
+        val lowerUrl = streamUrl.orEmpty().lowercase()
+        if (lowerUrl.contains("devotional") || lowerUrl.contains("religious") || lowerUrl.contains("gurbani")) {
+            return true
+        }
+        return false
+    }
+
+    private val reservedM3uCatalogs = setOf("tamil", "malayalam", "kids")
+
+    fun isJioTvPlusLabel(raw: String?): Boolean {
+        val normalized = raw?.lowercase()?.filter { it.isLetterOrDigit() } ?: return false
+        return normalized.contains("jiotv")
+    }
+
+    private fun isGenericJioTvLabel(label: String): Boolean {
+        val normalized = label.lowercase().filter { it.isLetterOrDigit() }
+        return normalized == "jiotv" || normalized == "jiotvplus" || normalized == "jiotvlive"
+    }
+
+    /**
+     * Keeps JioTV+ Live TV channels inside JioTV+'s own multiple catalogs (without colliding
+     * with M3U Tamil/Malayalam/Kids tabs), while routing any other Bridge Live TV into "Bridge".
      */
     fun resolveBridgeCatalog(
         rawGroup: String?,
         sourceCatalogName: String?,
         addonOrPlaylistName: String?
     ): String {
-        val cleanCatalog = cleanLabelOrNull(sourceCatalogName)
-            ?.takeUnless { it.equals("Others", ignoreCase = true) }
-        val cleanAddon = cleanLabelOrNull(addonOrPlaylistName)
-            ?.substringBefore("·")?.trim()?.takeIf { it.isNotBlank() }
-        val cleanGroup = cleanLabelOrNull(rawGroup)
-            ?.takeUnless { it.equals("Others", ignoreCase = true) }
+        val isJioTv = isJioTvPlusLabel(sourceCatalogName) ||
+            isJioTvPlusLabel(addonOrPlaylistName) ||
+            isJioTvPlusLabel(rawGroup)
+        if (!isJioTv) return "Bridge"
 
-        val candidate = when {
-            cleanCatalog != null && cleanCatalog.lowercase() !in reservedM3uCatalogs -> cleanCatalog
-            cleanAddon != null && cleanAddon.lowercase() !in reservedM3uCatalogs -> cleanAddon
-            cleanGroup != null && cleanGroup.lowercase() !in reservedM3uCatalogs -> cleanGroup
-            cleanCatalog != null -> "${cleanAddon ?: "Bridge"} · $cleanCatalog"
-            else -> cleanAddon ?: "Bridge Live TV"
-        }
-        return if (candidate.lowercase() in reservedM3uCatalogs) {
-            "Bridge · $candidate"
-        } else {
-            candidate
+        val cleanCatalog = cleanLabelOrNull(sourceCatalogName)
+            ?.takeUnless { it.equals("Others", ignoreCase = true) || it.equals("Bridge", ignoreCase = true) }
+        val cleanGroup = cleanLabelOrNull(rawGroup)
+            ?.takeUnless { it.equals("Others", ignoreCase = true) || it.equals("Bridge", ignoreCase = true) }
+
+        return when {
+            cleanCatalog != null && !isGenericJioTvLabel(cleanCatalog) -> {
+                if (cleanCatalog.lowercase() in reservedM3uCatalogs || !isJioTvPlusLabel(cleanCatalog)) {
+                    "JioTV+ · $cleanCatalog"
+                } else {
+                    cleanCatalog
+                }
+            }
+            cleanGroup != null && !isGenericJioTvLabel(cleanGroup) -> {
+                if (isJioTvPlusLabel(cleanGroup)) cleanGroup else "JioTV+ · $cleanGroup"
+            }
+            cleanCatalog != null -> cleanCatalog
+            else -> "JioTV+"
         }
     }
 
@@ -68,11 +116,19 @@ object M3uParser {
         val cleanCatalog = cleanLabelOrNull(sourceCatalogName)
         val cleanAddon = cleanLabelOrNull(addonOrPlaylistName)
 
+        // Keep M3U playlists grouped directly under their assigned catalog (e.g., Tamil, Malayalam)
+        // instead of splitting them into sub-genres like News/Music/Entertainment.
+        if (cleanCatalog != null && !cleanCatalog.equals("Others", ignoreCase = true)) {
+            return normalizeKnownLanguageOrKeep(cleanCatalog)
+        }
+        if (cleanAddon != null && !cleanAddon.equals("Others", ignoreCase = true)) {
+            val lowerAddon = cleanAddon.lowercase()
+            if (lowerAddon.contains("tamil") || lowerAddon.contains("malayalam") || lowerAddon.contains("kids")) {
+                return normalizeKnownLanguageOrKeep(cleanAddon)
+            }
+        }
         if (cleanGroup != null) {
             return normalizeKnownLanguageOrKeep(cleanGroup)
-        }
-        if (cleanCatalog != null) {
-            return normalizeKnownLanguageOrKeep(cleanCatalog)
         }
         if (cleanAddon != null) {
             return cleanAddon
@@ -205,38 +261,40 @@ object M3uParser {
                     val name = currentName ?: cleanStreamUrl.substringAfterLast('/').substringBefore('?').ifBlank {
                         "Stream ${channels.size + 1}"
                     }
-                    val resolvedCatalog = resolveChannelCatalog(
-                        rawGroup = currentCategory,
-                        sourceCatalogName = catalogName,
-                        addonOrPlaylistName = sourcePlaylist
-                    )
-                    val categoryLabel = currentCategory
-                        ?: cleanLabelOrNull(catalogName)
-                        ?: cleanLabelOrNull(sourcePlaylist)
-                        ?: "Others"
-                    val hasClearKey = ClearKeyUtils.isClearKeyDrm(currentDrmType, currentDrmKey)
-                    val quality = detectQualityBadge(name, cleanStreamUrl, hasClearKey)
-                    // Deterministic ID so refreshing playlists preserves favorites cleanly!
-                    val stableKey = "$sourcePlaylist|${currentId ?: name}|$cleanStreamUrl"
-                    val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
-
-                    channels.add(
-                        LiveChannelEntity(
-                            id = stableId,
-                            name = name,
-                            category = categoryLabel,
-                            catalogName = resolvedCatalog,
-                            streamUrl = cleanStreamUrl,
-                            logoUrl = currentLogo,
-                            quality = quality,
-                            country = currentCountry,
-                            sourcePlaylist = sourcePlaylist,
-                            isFavorite = favoriteIds.contains(stableId),
-                            drmLicenseType = currentDrmType,
-                            drmLicenseKey = currentDrmKey,
-                            headersJson = StreamHeaderUtils.encodeHeaders(mergedHeaders)
+                    if (!isReligiousChannel(name, currentCategory, cleanStreamUrl)) {
+                        val resolvedCatalog = resolveChannelCatalog(
+                            rawGroup = currentCategory,
+                            sourceCatalogName = catalogName,
+                            addonOrPlaylistName = sourcePlaylist
                         )
-                    )
+                        val categoryLabel = currentCategory
+                            ?: cleanLabelOrNull(catalogName)
+                            ?: cleanLabelOrNull(sourcePlaylist)
+                            ?: "Others"
+                        val hasClearKey = ClearKeyUtils.isClearKeyDrm(currentDrmType, currentDrmKey)
+                        val quality = detectQualityBadge(name, cleanStreamUrl, hasClearKey)
+                        // Deterministic ID so refreshing playlists preserves favorites cleanly!
+                        val stableKey = "$sourcePlaylist|${currentId ?: name}|$cleanStreamUrl"
+                        val stableId = "ch_${stableKey.hashCode().toUInt().toString(16)}"
+
+                        channels.add(
+                            LiveChannelEntity(
+                                id = stableId,
+                                name = name,
+                                category = categoryLabel,
+                                catalogName = resolvedCatalog,
+                                streamUrl = cleanStreamUrl,
+                                logoUrl = currentLogo,
+                                quality = quality,
+                                country = currentCountry,
+                                sourcePlaylist = sourcePlaylist,
+                                isFavorite = favoriteIds.contains(stableId),
+                                drmLicenseType = currentDrmType,
+                                drmLicenseKey = currentDrmKey,
+                                headersJson = StreamHeaderUtils.encodeHeaders(mergedHeaders)
+                            )
+                        )
+                    }
                     currentName = null
                     currentLogo = null
                     currentCategory = null
