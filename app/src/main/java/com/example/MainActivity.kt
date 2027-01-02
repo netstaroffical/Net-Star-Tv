@@ -214,6 +214,7 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
     val activePlayerRequest by viewModel.activePlayerRequest.collectAsStateWithLifecycle()
     val pendingMagnet by viewModel.pendingMagnet.collectAsStateWithLifecycle()
     val webBridgeUrl by viewModel.webBridgeUrl.collectAsStateWithLifecycle()
+    val webBridgeAutoSniff by viewModel.webBridgeAutoSniff.collectAsStateWithLifecycle()
     val resolvedAddonStreams by viewModel.resolvedAddonStreams.collectAsStateWithLifecycle()
     val isResolvingStreams by viewModel.isResolvingStreams.collectAsStateWithLifecycle()
     val resolvedItemMeta by viewModel.resolvedItemMeta.collectAsStateWithLifecycle()
@@ -1028,6 +1029,17 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         preferredEngine = VideoPlayerEngine.EXO_PLAYER
                                     )
                                 },
+                                autoPlaySniffedStream = webBridgeAutoSniff,
+                                onAutoPlayStreamAndClose = { url, title, headers ->
+                                    viewModel.clearWebBridgeAutoSniff()
+                                    navController.popBackStack()
+                                    viewModel.playDirectOrMagnet(
+                                        rawUrl = url,
+                                        title = title,
+                                        headers = headers,
+                                        preferredEngine = VideoPlayerEngine.EXO_PLAYER
+                                    )
+                                },
                                 onDownloadStream = { url, title ->
                                     viewModel.startDownload(
                                         mediaId = "web_${url.hashCode().toUInt().toString(16)}",
@@ -1036,7 +1048,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         url = url
                                     )
                                 },
-                                onBack = { navController.popBackStack() }
+                                onBack = {
+                                    viewModel.clearWebBridgeAutoSniff()
+                                    navController.popBackStack()
+                                }
                             )
                         }
 
@@ -1050,6 +1065,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                         headers = headers,
                                         preferredEngine = VideoPlayerEngine.EXO_PLAYER
                                     )
+                                },
+                                onOpenInWebBridge = { stuckUrl ->
+                                    viewModel.openWebBridge(url = stuckUrl, autoSniffToPlayer = true)
+                                    navController.navigate(Routes.WEB_BRIDGE)
                                 },
                                 onBack = { navController.popBackStack() }
                             )

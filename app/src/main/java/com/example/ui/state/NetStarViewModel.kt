@@ -78,6 +78,8 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
 
     private val _webBridgeUrl = MutableStateFlow("https://duckduckgo.com/")
     val webBridgeUrl: StateFlow<String> = _webBridgeUrl.asStateFlow()
+    private val _webBridgeAutoSniff = MutableStateFlow(false)
+    val webBridgeAutoSniff: StateFlow<Boolean> = _webBridgeAutoSniff.asStateFlow()
 
     private val _liveTvSearchQuery = MutableStateFlow("")
     val liveTvSearchQuery: StateFlow<String> = _liveTvSearchQuery.asStateFlow()
@@ -777,8 +779,13 @@ class NetStarViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun openWebBridge(url: String? = null) {
+    fun openWebBridge(url: String? = null, autoSniffToPlayer: Boolean = false) {
         _webBridgeUrl.value = url?.takeIf { it.isNotBlank() } ?: "about:home"
+        _webBridgeAutoSniff.value = autoSniffToPlayer
+    }
+
+    fun clearWebBridgeAutoSniff() {
+        _webBridgeAutoSniff.value = false
     }
 
     fun getCatalogDescriptor(catalogName: String) =

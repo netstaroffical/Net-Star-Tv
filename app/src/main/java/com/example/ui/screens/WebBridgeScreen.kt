@@ -159,6 +159,10 @@ fun WebBridgeScreen(
     onBack: () -> Unit,
     onPlayStreamWithHeaders: (url: String, title: String, headers: Map<String, String>) -> Unit = { url, title, _ ->
         onPlayStream(url, title)
+    },
+    autoPlaySniffedStream: Boolean = false,
+    onAutoPlayStreamAndClose: (url: String, title: String, headers: Map<String, String>) -> Unit = { url, title, headers ->
+        onPlayStreamWithHeaders(url, title, headers)
     }
 ) {
     val context = LocalContext.current
@@ -202,6 +206,10 @@ fun WebBridgeScreen(
     val seenUrls = remember { mutableSetOf<String>() }
     val capturedRequestHeaders = remember { ConcurrentHashMap<String, Map<String, String>>() }
     val autoRoutedUrls = remember { ConcurrentHashMap.newKeySet<String>() }
+    val autoSniffProbedUrls = remember { ConcurrentHashMap.newKeySet<String>() }
+    val autoSniffFinished = remember(initialUrl, autoPlaySniffedStream) {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
     val dismissedFallbackUrls = remember { mutableSetOf<String>() }
     var corsFallbackStream by remember { mutableStateOf<DetectedStream?>(null) }
     var corsFallbackReason by remember { mutableStateOf<String?>(null) }
@@ -668,6 +676,45 @@ fun WebBridgeScreen(
                         ByteArrayInputStream(ByteArray(0))
                     )
                 }
+                if (autoPlaySniffedStream && !autoSniffFinished.get()) {
+                    val reqUa = request.requestHeaders?.entries
+                        ?.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                    if (isStrongSnifferStreamUrl(reqUrl, request.requestHeaders) && autoSniffFinished.compareAndSet(false, true)) {
+                        val sanitized = extractAllowedHeaders(request.requestHeaders)
+                        if (sanitized.isNotEmpty()) {
+                            capturedRequestHeaders[reqUrl] = sanitized
+                        }
+                        val headers = buildSnifferPlaybackHeaders(
+                            streamUrl = reqUrl,
+                            referer = currentPageUrl,
+                            userAgent = reqUa
+                        )
+                        val title = currentPageTitle.ifBlank { "Web Stream" }
+                        postToMain(webView) {
+                            webView.stopLoading()
+                            onAutoPlayStreamAndClose(reqUrl, title, headers)
+                        }
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    } else if (isAmbiguousSnifferStreamCandidate(reqUrl) && autoSniffProbedUrls.add(reqUrl)) {
+                        val headers = buildSnifferPlaybackHeaders(
+                            streamUrl = reqUrl,
+                            referer = currentPageUrl,
+                            userAgent = reqUa
+                        )
+                        val title = currentPageTitle.ifBlank { "Web Stream" }
+                        Thread {
+                            if (autoSniffFinished.get()) return@Thread
+                            if (probeUrlForVideoContentType(reqUrl, headers) &&
+                                autoSniffFinished.compareAndSet(false, true)
+                            ) {
+                                postToMain(webView) {
+                                    webView.stopLoading()
+                                    onAutoPlayStreamAndClose(reqUrl, title, headers)
+                                }
+                            }
+                        }.start()
+                    }
+                }
                 if (AdBlockEngine.isPlayableStreamUrl(reqUrl)) {
                     val sanitized = extractAllowedHeaders(request.requestHeaders)
                     if (sanitized.isNotEmpty()) {
@@ -683,6 +730,22 @@ fun WebBridgeScreen(
                 request: WebResourceRequest?
             ): Boolean {
                 val reqUrl = request?.url?.toString() ?: return false
+                if (autoPlaySniffedStream && !autoSniffFinished.get() &&
+                    isStrongSnifferStreamUrl(reqUrl, request.requestHeaders) &&
+                    autoSniffFinished.compareAndSet(false, true)
+                ) {
+                    val headers = buildSnifferPlaybackHeaders(
+                        streamUrl = reqUrl,
+                        referer = currentPageUrl,
+                        userAgent = runCatching { view?.settings?.userAgentString }.getOrNull()
+                    )
+                    val title = currentPageTitle.ifBlank { "Web Stream" }
+                    postToMain(webView) {
+                        webView.stopLoading()
+                        onAutoPlayStreamAndClose(reqUrl, title, headers)
+                    }
+                    return true
+                }
                 if (reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true)) {
                     postToMain(webView) { showHomeDashboard = false }
                 }
@@ -1066,6 +1129,38 @@ fun WebBridgeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Active Sniffer Banner when opened from Smart Sources fallback
+            AnimatedVisibility(visible = autoPlaySniffedStream && !showHomeDashboard) {
+                Surface(
+                    color = ShieldEmeraldContainer,
+                    border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VideoLibrary,
+                            contentDescription = null,
+                            tint = ShieldEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Sniffer active — tap Play or Download to open in ExoPlayer",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }

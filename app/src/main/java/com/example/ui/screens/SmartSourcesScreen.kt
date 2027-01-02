@@ -85,6 +85,7 @@ fun SmartSourcesScreen(
     initialSourceUrl: String? = null,
     settings: AppSettings = AppSettings(),
     onPlayStreamWithHeaders: (url: String, title: String, headers: Map<String, String>) -> Unit,
+    onOpenInWebBridge: (stuckUrl: String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -337,6 +338,10 @@ fun SmartSourcesScreen(
                 onStreamDetected = { streamUrl, title, headers ->
                     sniffingCard = null
                     onPlayStreamWithHeaders(streamUrl, title, headers)
+                },
+                onOpenInWebBridge = { stuckUrl ->
+                    sniffingCard = null
+                    onOpenInWebBridge(stuckUrl)
                 },
                 onCancel = { sniffingCard = null }
             )
