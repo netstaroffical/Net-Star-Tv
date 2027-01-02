@@ -63,9 +63,26 @@ class SmartSourceStore(context: Context) {
         return Result.success(entry)
     }
 
+    fun getActiveSourceUrl(): String? {
+        val saved = normalizeUrl(prefs.getString(KEY_ACTIVE_URL, null))
+        return saved ?: loadSources().firstOrNull()?.url
+    }
+
+    fun setActiveSourceUrl(rawUrl: String): Result<String> {
+        val normalized = normalizeUrl(rawUrl)
+            ?: return Result.failure(IllegalArgumentException("Enter a valid http:// or https:// domain URL"))
+        prefs.edit().putString(KEY_ACTIVE_URL, normalized).apply()
+        return Result.success(normalized)
+    }
+
     fun removeSource(id: String): List<SmartWebSource> {
-        val updated = loadSources().filterNot { it.id == id }
+        val existing = loadSources()
+        val removed = existing.firstOrNull { it.id == id }
+        val updated = existing.filterNot { it.id == id }
         saveSources(updated)
+        if (removed != null && removed.url.equals(prefs.getString(KEY_ACTIVE_URL, null), ignoreCase = true)) {
+            prefs.edit().putString(KEY_ACTIVE_URL, updated.firstOrNull()?.url).apply()
+        }
         return updated
     }
 
@@ -87,6 +104,7 @@ class SmartSourceStore(context: Context) {
     companion object {
         const val PREFS_NAME = "netstar_smart_sources"
         private const val KEY_SOURCES = "saved_sources_json"
+        private const val KEY_ACTIVE_URL = "active_source_url"
 
         fun normalizeUrl(raw: String?): String? {
             val trimmed = raw?.trim().orEmpty()

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
@@ -131,7 +132,8 @@ fun HomeScreen(
     onSyncAll: () -> Unit,
     onOpenQuickPlay: () -> Unit,
     onOpenWebBridge: () -> Unit,
-    onOpenSmartSources: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
+    activeDownloadCount: Int = 0,
     onOpenAccount: () -> Unit,
     onOpenVpn: () -> Unit,
     onGoToLiveTv: () -> Unit,
@@ -727,11 +729,11 @@ fun HomeScreen(
                 }
                 item {
                     QuickActionPill(
-                        icon = Icons.Filled.TravelExplore,
-                        label = "Smart Sources",
+                        icon = Icons.Filled.Download,
+                        label = if (activeDownloadCount > 0) "Downloads ($activeDownloadCount)" else "Downloads",
                         accent = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenSmartSources,
-                        tag = "quick_action_smart_sources",
+                        onClick = onOpenDownloads,
+                        tag = "quick_action_downloads",
                         modifier = Modifier.onPreviewKeyEvent { ev ->
                             handleDpadLeftForRow(ev, isFirstItem = false, onFocusSidebar = onFocusSidebar)
                         }

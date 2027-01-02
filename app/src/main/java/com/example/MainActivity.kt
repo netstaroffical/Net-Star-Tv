@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.outlined.ChildCare
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -137,11 +139,11 @@ private data class NavTabItem(
 )
 
 private val phoneBottomTabs = listOf(
-    NavTabItem(Routes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
+    NavTabItem(Routes.SMART_SOURCES, "Sources", Icons.Filled.TravelExplore, Icons.Outlined.TravelExplore),
     NavTabItem(Routes.LIVE_TV, "Live TV", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
-    NavTabItem(Routes.FAVORITES, "Favorites", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    NavTabItem(Routes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
     NavTabItem(Routes.EXPLORE, "Addons", Icons.Filled.Extension, Icons.Outlined.Extension),
-    NavTabItem(Routes.DOWNLOADS, "Downloads", Icons.Filled.Download, Icons.Outlined.Download)
+    NavTabItem(Routes.FAVORITES, "Favorites", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder)
 )
 
 private val tvSideTabs = listOf(
@@ -151,6 +153,7 @@ private val tvSideTabs = listOf(
     NavTabItem(Routes.FAVORITES, "Favorites", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
     NavTabItem(Routes.EXPLORE, "Addons", Icons.Filled.Extension, Icons.Outlined.Extension),
     NavTabItem(Routes.DOWNLOADS, "Downloads", Icons.Filled.Download, Icons.Outlined.Download),
+    NavTabItem(Routes.SMART_SOURCES, "Sources", Icons.Filled.TravelExplore, Icons.Outlined.TravelExplore),
     NavTabItem(Routes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
@@ -637,7 +640,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 keyEvent.type == KeyEventType.KeyDown &&
                                 keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
                             ) {
-                                val isHorizontalRoute = currentRoute == Routes.HOME || currentRoute == Routes.LIVE_TV
+                                val isHorizontalRoute = currentRoute == Routes.HOME ||
+                                    currentRoute == Routes.LIVE_TV ||
+                                    currentRoute == Routes.SMART_SOURCES
                                 val isLongPress = keyEvent.nativeKeyEvent.repeatCount >= 1
                                 if (!isHorizontalRoute || isLongPress) {
                                     runCatching { activeRailTabFocusRequester.requestFocus() }.isSuccess
@@ -671,9 +676,10 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                     viewModel.openWebBridge()
                                     navController.navigate(Routes.WEB_BRIDGE)
                                 },
-                                onOpenSmartSources = {
-                                    navController.navigate(Routes.SMART_SOURCES)
+                                onOpenDownloads = {
+                                    navController.navigate(Routes.DOWNLOADS)
                                 },
+                                activeDownloadCount = activeDownloadCount,
                                 onOpenAccount = { showAccountDialog = true },
                                 onOpenVpn = {
                                     val msg = VpnLauncher.launchOneTouchVpn(context, uiState.settings.preferredVpnPackage)
@@ -1069,6 +1075,9 @@ private fun NetStarRootApp(viewModel: NetStarViewModel) {
                                 onOpenInWebBridge = { stuckUrl ->
                                     viewModel.openWebBridge(url = stuckUrl, autoSniffToPlayer = true)
                                     navController.navigate(Routes.WEB_BRIDGE)
+                                },
+                                onFocusSidebar = {
+                                    runCatching { activeRailTabFocusRequester.requestFocus() }
                                 },
                                 onBack = { navController.popBackStack() }
                             )

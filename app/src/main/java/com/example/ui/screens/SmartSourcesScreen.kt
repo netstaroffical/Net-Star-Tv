@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Language
@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -72,6 +72,7 @@ import com.example.data.local.SmartWebSource
 import com.example.data.model.AppSettings
 import com.example.data.network.GenericWebScraper
 import com.example.data.network.ScrapedCard
+import com.example.data.network.ScrapedCategory
 import com.example.data.network.ScrapedPage
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.tvFocusable
@@ -80,69 +81,268 @@ import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ShieldEmerald
 import kotlinx.coroutines.launch
 
+private val PRIORITY_CATEGORY_KEYWORDS = listOf(
+    "latest", "new", "2026", "2025", "tamil", "dubbed", "hd", "malayalam", "series", "movies"
+)
+
+private fun buildSmartCatalogRows(page: ScrapedPage): List<SmartCatalogRowState> {
+    val rows = mutableListOf<SmartCatalogRowState>()
+    val cards = page.cards
+    if (cards.isNotEmpty()) {
+        rows.add(
+            SmartCatalogRowState(
+                key = "latest",
+                title = "Latest",
+                subtitle = "${cards.size} titles · Lazy pagination",
+                categoryUrl = null,
+                cards = cards,
+                nextPageUrl = page.nextPageUrl
+            )
+        )
+        val tamil = cards.filter { "${it.title} ${it.pageUrl}".contains("tamil", ignoreCase = true) }
+        if (tamil.size >= 2 && tamil.size < cards.size) {
+            rows.add(
+                SmartCatalogRowState(
+                    key = "grp_tamil",
+                    title = "Tamil",
+                    subtitle = "${tamil.size} Tamil titles",
+                    categoryUrl = null,
+                    cards = tamil,
+                    nextPageUrl = null
+                )
+            )
+        }
+        val dubbed = cards.filter {
+            val s = "${it.title} ${it.pageUrl}".lowercase()
+            s.contains("dubbed") || s.contains("dual")
+        }
+        if (dubbed.size >= 2 && dubbed.size < cards.size) {
+            rows.add(
+                SmartCatalogRowState(
+                    key = "grp_dubbed",
+                    title = "Dubbed",
+                    subtitle = "${dubbed.size} Dubbed titles",
+                    categoryUrl = null,
+                    cards = dubbed,
+                    nextPageUrl = null
+                )
+            )
+        }
+        val hd = cards.filter {
+            val s = "${it.title} ${it.pageUrl}".lowercase()
+            s.contains("hd") || s.contains("1080p") || s.contains("720p") || s.contains("4k")
+        }
+        if (hd.size >= 2 && hd.size < cards.size) {
+            rows.add(
+                SmartCatalogRowState(
+                    key = "grp_hd",
+                    title = "HD",
+                    subtitle = "${hd.size} HD titles",
+                    categoryUrl = null,
+                    cards = hd,
+                    nextPageUrl = null
+                )
+            )
+        }
+    }
+    return rows
+}
+
+private fun prioritizeCategoriesForRows(categories: List<ScrapedCategory>, limit: Int): List<ScrapedCategory> {
+    return categories
+        .sortedBy { cat ->
+            val lower = cat.label.lowercase()
+            val matchIdx = PRIORITY_CATEGORY_KEYWORDS.indexOfFirst { lower.contains(it) }
+            if (matchIdx >= 0) matchIdx else PRIORITY_CATEGORY_KEYWORDS.size
+        }
+        .take(limit)
+}
+
 @Composable
 fun SmartSourcesScreen(
     initialSourceUrl: String? = null,
     settings: AppSettings = AppSettings(),
     onPlayStreamWithHeaders: (url: String, title: String, headers: Map<String, String>) -> Unit,
     onOpenInWebBridge: (stuckUrl: String) -> Unit = {},
+    onFocusSidebar: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { SmartSourceStore(context.applicationContext) }
-    var sources by remember { mutableStateOf(store.loadSources()) }
-    var showAddDialog by remember { mutableStateOf(false) }
 
-    // Lazy-loaded single-page navigation stack inside a selected website source
+    var sources by remember { mutableStateOf(store.loadSources()) }
+    var activeDomainUrl by remember { mutableStateOf(initialSourceUrl?.takeIf { it.isNotBlank() } ?: store.getActiveSourceUrl()) }
+    var showEditDomainDialog by remember { mutableStateOf(false) }
+    var showSavedDomainsSheet by remember { mutableStateOf(false) }
+
+    // Netflix-style Smart Sources Catalog state
+    var catalogHeroCard by remember { mutableStateOf<ScrapedCard?>(null) }
+    var catalogCategories by remember { mutableStateOf<List<ScrapedCategory>>(emptyList()) }
+    var catalogDirectStreams by remember { mutableStateOf<List<ScrapedCard>>(emptyList()) }
+    val catalogRows = remember { mutableStateListOf<SmartCatalogRowState>() }
+    var isCatalogLoading by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf<String?>(null) }
+
+    // Lazy-loaded folder / pagination browser stack
     val pageHistory = remember { mutableStateListOf<ScrapedPage>() }
-    var activePage by remember { mutableStateOf<ScrapedPage?>(null) }
-    var isLoadingPage by remember { mutableStateOf(false) }
-    var pageError by remember { mutableStateOf<String?>(null) }
-    var currentTargetUrl by remember { mutableStateOf<String?>(null) }
+    var activeFolderPage by remember { mutableStateOf<ScrapedPage?>(null) }
+    var isLoadingFolder by remember { mutableStateOf(false) }
+    var folderError by remember { mutableStateOf<String?>(null) }
+    var currentFolderUrl by remember { mutableStateOf<String?>(null) }
 
     // Active single-instance headless WebView sniffer target
     var sniffingCard by remember { mutableStateOf<ScrapedCard?>(null) }
 
-    fun loadSinglePage(url: String, pushCurrentToHistory: Boolean) {
-        if (isLoadingPage) return
-        val previous = activePage
-        isLoadingPage = true
-        pageError = null
-        currentTargetUrl = url
+    fun loadCatalogForDomain(rawUrl: String) {
+        val target = SmartSourceStore.normalizeUrl(rawUrl) ?: return
+        isCatalogLoading = true
+        catalogError = null
+        catalogHeroCard = null
+        catalogCategories = emptyList()
+        catalogDirectStreams = emptyList()
+        catalogRows.clear()
+
+        scope.launch {
+            val result = GenericWebScraper.fetchPage(target)
+            result.onSuccess { page ->
+                catalogCategories = page.categories
+                catalogDirectStreams = page.directStreams
+                catalogHeroCard = page.cards.firstOrNull { !it.posterUrl.isNullOrBlank() } ?: page.cards.firstOrNull()
+
+                val baseRows = buildSmartCatalogRows(page)
+                catalogRows.addAll(baseRows)
+                isCatalogLoading = false
+
+                // If homepage has few/no poster cards, lazily fetch top priority category rows (1 page each)
+                val needCategoryRows = baseRows.isEmpty() || baseRows.size < 3
+                if (needCategoryRows && page.categories.isNotEmpty()) {
+                    val existingTitles = catalogRows.map { it.title.lowercase() }.toSet()
+                    val candidateCats = prioritizeCategoriesForRows(
+                        page.categories.filterNot { it.label.lowercase() in existingTitles },
+                        limit = if (baseRows.isEmpty()) 4 else 3
+                    )
+                    for (cat in candidateCats) {
+                        val catRes = GenericWebScraper.fetchPage(cat.url)
+                        catRes.onSuccess { catPage ->
+                            if (catPage.cards.isNotEmpty()) {
+                                val rowKey = "cat_${cat.url.hashCode().toUInt().toString(16)}"
+                                if (catalogRows.none { it.key == rowKey }) {
+                                    if (catalogHeroCard == null) {
+                                        catalogHeroCard = catPage.cards.firstOrNull { !it.posterUrl.isNullOrBlank() }
+                                            ?: catPage.cards.firstOrNull()
+                                    }
+                                    catalogRows.add(
+                                        SmartCatalogRowState(
+                                            key = rowKey,
+                                            title = cat.label,
+                                            subtitle = "${catPage.cards.size} titles · Scroll for more",
+                                            categoryUrl = cat.url,
+                                            cards = catPage.cards,
+                                            nextPageUrl = catPage.nextPageUrl
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                isCatalogLoading = false
+                catalogError = err.message ?: "Unable to load website"
+            }
+        }
+    }
+
+    fun loadMoreForCatalogRow(rowKey: String) {
+        val idx = catalogRows.indexOfFirst { it.key == rowKey }
+        if (idx < 0) return
+        val row = catalogRows[idx]
+        val nextUrl = row.nextPageUrl ?: return
+        if (row.isLoadingMore) return
+
+        catalogRows[idx] = row.copy(isLoadingMore = true)
+        scope.launch {
+            val res = GenericWebScraper.fetchPage(nextUrl)
+            val currentIdx = catalogRows.indexOfFirst { it.key == rowKey }
+            if (currentIdx < 0) return@launch
+            val currentRow = catalogRows[currentIdx]
+            res.onSuccess { nextPage ->
+                val existingUrls = currentRow.cards.map { it.pageUrl }.toSet()
+                val uniqueNew = nextPage.cards.filterNot { it.pageUrl in existingUrls }
+                val updatedCards = currentRow.cards + uniqueNew
+                val updatedNext = nextPage.nextPageUrl?.takeIf {
+                    uniqueNew.isNotEmpty() && !it.equals(nextUrl, ignoreCase = true)
+                }
+                catalogRows[currentIdx] = currentRow.copy(
+                    cards = updatedCards,
+                    nextPageUrl = updatedNext,
+                    subtitle = "${updatedCards.size} titles${if (updatedNext != null) " · Scroll for more" else ""}",
+                    isLoadingMore = false
+                )
+            }.onFailure {
+                catalogRows[currentIdx] = currentRow.copy(isLoadingMore = false, nextPageUrl = null)
+            }
+        }
+    }
+
+    fun loadSingleFolderPage(url: String, pushCurrentToHistory: Boolean) {
+        if (isLoadingFolder) return
+        val previous = activeFolderPage
+        isLoadingFolder = true
+        folderError = null
+        currentFolderUrl = url
         scope.launch {
             val result = GenericWebScraper.fetchPage(url)
-            isLoadingPage = false
+            isLoadingFolder = false
             result.onSuccess { page ->
                 if (pushCurrentToHistory && previous != null) {
                     pageHistory.add(previous)
                 }
-                activePage = page
+                activeFolderPage = page
             }.onFailure { err ->
-                pageError = err.message ?: "Unable to load website"
+                folderError = err.message ?: "Unable to load folder page"
             }
         }
     }
 
-    // Optional deep-link directly into a source URL (e.g., opened from Settings)
-    androidx.compose.runtime.LaunchedEffect(initialSourceUrl) {
-        if (!initialSourceUrl.isNullOrBlank() && activePage == null && !isLoadingPage) {
-            loadSinglePage(initialSourceUrl, pushCurrentToHistory = false)
+    fun saveAndActivateDomain(name: String, rawUrl: String) {
+        store.addSource(name, rawUrl).onSuccess { saved ->
+            store.setActiveSourceUrl(saved.url)
+            sources = store.loadSources()
+            activeDomainUrl = saved.url
+            activeFolderPage = null
+            pageHistory.clear()
+            folderError = null
+            showEditDomainDialog = false
+            showSavedDomainsSheet = false
+            loadCatalogForDomain(saved.url)
         }
     }
 
-    BackHandler(enabled = sniffingCard == null) {
+    LaunchedEffect(activeDomainUrl) {
+        val url = activeDomainUrl
+        if (!url.isNullOrBlank() && catalogRows.isEmpty() && catalogHeroCard == null && !isCatalogLoading) {
+            loadCatalogForDomain(url)
+        }
+    }
+
+    val showingSubView = activeFolderPage != null || folderError != null || showSavedDomainsSheet
+    BackHandler(enabled = sniffingCard == null && showingSubView) {
         when {
             pageHistory.isNotEmpty() -> {
                 val prev = pageHistory.removeAt(pageHistory.lastIndex)
-                activePage = prev
-                currentTargetUrl = prev.pageUrl
-                pageError = null
+                activeFolderPage = prev
+                currentFolderUrl = prev.pageUrl
+                folderError = null
             }
-            activePage != null || pageError != null -> {
-                activePage = null
-                pageError = null
-                currentTargetUrl = null
+            activeFolderPage != null || folderError != null -> {
+                activeFolderPage = null
+                folderError = null
+                currentFolderUrl = null
+            }
+            showSavedDomainsSheet -> {
+                showSavedDomainsSheet = false
             }
             else -> onBack()
         }
@@ -157,174 +357,201 @@ fun SmartSourcesScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .then(if (showingSubView) Modifier.navigationBarsPadding() else Modifier)
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        when {
-                            pageHistory.isNotEmpty() -> {
-                                val prev = pageHistory.removeAt(pageHistory.lastIndex)
-                                activePage = prev
-                                currentTargetUrl = prev.pageUrl
-                                pageError = null
-                            }
-                            activePage != null || pageError != null -> {
-                                activePage = null
-                                pageError = null
-                                currentTargetUrl = null
-                            }
-                            else -> onBack()
-                        }
-                    },
-                    modifier = Modifier
-                        .tvIconFocusRing()
-                        .testTag("smart_sources_back")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activePage?.title ?: "Smart Sources",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = activePage?.pageUrl ?: "Lazy-loading web scraper & auto video sniffer",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (activePage != null && currentTargetUrl != null) {
-                    IconButton(
-                        onClick = { loadSinglePage(currentTargetUrl!!, pushCurrentToHistory = false) },
-                        modifier = Modifier
-                            .tvIconFocusRing()
-                            .testTag("smart_sources_refresh")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Reload page",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = { showAddDialog = true },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .tvFocusable(shape = RoundedCornerShape(12.dp))
-                            .testTag("smart_sources_add_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add Site", maxLines = 1)
-                    }
-                }
-            }
-
             when {
-                isLoadingPage -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                            Text(
-                                text = "Loading page HTML...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                // Sub-view 1: Lazy folder / pagination grid browser
+                activeFolderPage != null || folderError != null || isLoadingFolder -> {
+                    SubViewTopBar(
+                        title = activeFolderPage?.title ?: "Folder",
+                        subtitle = activeFolderPage?.pageUrl ?: currentFolderUrl.orEmpty(),
+                        onBack = {
+                            when {
+                                pageHistory.isNotEmpty() -> {
+                                    val prev = pageHistory.removeAt(pageHistory.lastIndex)
+                                    activeFolderPage = prev
+                                    currentFolderUrl = prev.pageUrl
+                                    folderError = null
+                                }
+                                else -> {
+                                    activeFolderPage = null
+                                    folderError = null
+                                    currentFolderUrl = null
+                                }
+                            }
+                        },
+                        onRefresh = currentFolderUrl?.let { url ->
+                            { loadSingleFolderPage(url, pushCurrentToHistory = false) }
+                        }
+                    )
+                    when {
+                        isLoadingFolder -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = "Loading page HTML...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        folderError != null && activeFolderPage == null -> {
+                            EmptyStatePanel(
+                                icon = Icons.Filled.Language,
+                                title = "Couldn't load folder",
+                                subtitle = folderError.orEmpty(),
+                                actionLabel = if (currentFolderUrl != null) "Retry" else null,
+                                onAction = { currentFolderUrl?.let { loadSingleFolderPage(it, pushCurrentToHistory = false) } }
+                            )
+                        }
+                        activeFolderPage != null -> {
+                            SmartPageBrowserContent(
+                                page = activeFolderPage!!,
+                                pageNumber = pageHistory.size + 1,
+                                errorBanner = folderError,
+                                onCategoryClick = { cat -> loadSingleFolderPage(cat.url, pushCurrentToHistory = true) },
+                                onCardClick = { card ->
+                                    if (card.isDirectStream || GenericWebScraper.isDirectVideoUrl(card.pageUrl)) {
+                                        onPlayStreamWithHeaders(
+                                            card.pageUrl,
+                                            card.title,
+                                            mapOf("Referer" to activeFolderPage!!.pageUrl)
+                                        )
+                                    } else {
+                                        sniffingCard = card
+                                    }
+                                },
+                                onPrevPage = {
+                                    val prevUrl = activeFolderPage?.prevPageUrl
+                                    when {
+                                        !prevUrl.isNullOrBlank() -> loadSingleFolderPage(prevUrl, pushCurrentToHistory = false)
+                                        pageHistory.isNotEmpty() -> {
+                                            val prev = pageHistory.removeAt(pageHistory.lastIndex)
+                                            activeFolderPage = prev
+                                            currentFolderUrl = prev.pageUrl
+                                            folderError = null
+                                        }
+                                    }
+                                },
+                                onNextPage = {
+                                    activeFolderPage?.nextPageUrl?.let { nextUrl ->
+                                        loadSingleFolderPage(nextUrl, pushCurrentToHistory = true)
+                                    }
+                                }
                             )
                         }
                     }
                 }
-                pageError != null && activePage == null -> {
-                    EmptyStatePanel(
-                        icon = Icons.Filled.Language,
-                        title = "Couldn't load website",
-                        subtitle = pageError.orEmpty(),
-                        actionLabel = if (currentTargetUrl != null) "Retry" else null,
-                        onAction = { currentTargetUrl?.let { loadSinglePage(it, pushCurrentToHistory = false) } }
+
+                // Sub-view 2: Saved Domains manager
+                showSavedDomainsSheet -> {
+                    SubViewTopBar(
+                        title = "Saved Domains",
+                        subtitle = "Switch active domain or add a new site",
+                        onBack = { showSavedDomainsSheet = false },
+                        trailingContent = {
+                            Button(
+                                onClick = { showEditDomainDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .tvFocusable(shape = RoundedCornerShape(12.dp))
+                                    .testTag("smart_sources_add_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Site", maxLines = 1)
+                            }
+                        }
                     )
+                    if (sources.isEmpty()) {
+                        EmptyStatePanel(
+                            icon = Icons.Filled.Language,
+                            title = "No Smart Sources saved",
+                            subtitle = "Paste any website URL to build your Netflix-style Smart Sources catalog.",
+                            actionLabel = "Add Website URL",
+                            onAction = { showEditDomainDialog = true }
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(sources, key = { it.id }) { source ->
+                                val isActive = source.url.equals(activeDomainUrl, ignoreCase = true)
+                                SavedSourceRow(
+                                    source = source,
+                                    isActive = isActive,
+                                    onOpen = {
+                                        store.setActiveSourceUrl(source.url)
+                                        activeDomainUrl = source.url
+                                        showSavedDomainsSheet = false
+                                        loadCatalogForDomain(source.url)
+                                    },
+                                    onDelete = {
+                                        sources = store.removeSource(source.id)
+                                        val nextActive = store.getActiveSourceUrl()
+                                        if (isActive && nextActive != activeDomainUrl) {
+                                            activeDomainUrl = nextActive
+                                            if (!nextActive.isNullOrBlank()) {
+                                                loadCatalogForDomain(nextActive)
+                                            } else {
+                                                catalogHeroCard = null
+                                                catalogRows.clear()
+                                                catalogCategories = emptyList()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
-                activePage != null -> {
-                    SmartPageBrowserContent(
-                        page = activePage!!,
-                        pageNumber = pageHistory.size + 1,
-                        errorBanner = pageError,
-                        onCategoryClick = { cat -> loadSinglePage(cat.url, pushCurrentToHistory = true) },
+
+                // Default primary view: Netflix-style Smart Sources Catalog
+                else -> {
+                    SmartSourcesCatalogView(
+                        activeUrl = activeDomainUrl,
+                        heroCard = catalogHeroCard,
+                        rows = catalogRows,
+                        categories = catalogCategories,
+                        directStreams = catalogDirectStreams,
+                        isLoading = isCatalogLoading,
+                        errorMessage = catalogError,
+                        onEditDomain = { showEditDomainDialog = true },
+                        onRefresh = {
+                            activeDomainUrl?.let { loadCatalogForDomain(it) }
+                        },
+                        onOpenSavedList = {
+                            sources = store.loadSources()
+                            showSavedDomainsSheet = true
+                        },
                         onCardClick = { card ->
+                            val referer = activeDomainUrl.orEmpty()
                             if (card.isDirectStream || GenericWebScraper.isDirectVideoUrl(card.pageUrl)) {
                                 onPlayStreamWithHeaders(
                                     card.pageUrl,
                                     card.title,
-                                    mapOf("Referer" to activePage!!.pageUrl)
+                                    if (referer.isNotBlank()) mapOf("Referer" to referer) else emptyMap()
                                 )
                             } else {
                                 sniffingCard = card
                             }
                         },
-                        onPrevPage = {
-                            val prevUrl = activePage?.prevPageUrl
-                            when {
-                                !prevUrl.isNullOrBlank() -> loadSinglePage(prevUrl, pushCurrentToHistory = false)
-                                pageHistory.isNotEmpty() -> {
-                                    val prev = pageHistory.removeAt(pageHistory.lastIndex)
-                                    activePage = prev
-                                    currentTargetUrl = prev.pageUrl
-                                    pageError = null
-                                }
-                            }
+                        onCategoryClick = { cat ->
+                            pageHistory.clear()
+                            loadSingleFolderPage(cat.url, pushCurrentToHistory = false)
                         },
-                        onNextPage = {
-                            activePage?.nextPageUrl?.let { nextUrl ->
-                                loadSinglePage(nextUrl, pushCurrentToHistory = true)
-                            }
-                        }
+                        onRowLoadMore = { rowKey -> loadMoreForCatalogRow(rowKey) },
+                        onFocusSidebar = onFocusSidebar
                     )
-                }
-                sources.isEmpty() -> {
-                    EmptyStatePanel(
-                        icon = Icons.Filled.Language,
-                        title = "No Smart Sources saved",
-                        subtitle = "Paste any website URL to browse folders and poster grids lazily, with automatic multi-step video stream detection.",
-                        actionLabel = "Add Website URL",
-                        onAction = { showAddDialog = true }
-                    )
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(sources, key = { it.id }) { source ->
-                            SavedSourceRow(
-                                source = source,
-                                onOpen = {
-                                    pageHistory.clear()
-                                    loadSinglePage(source.url, pushCurrentToHistory = false)
-                                },
-                                onDelete = {
-                                    sources = store.removeSource(source.id)
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -348,29 +575,90 @@ fun SmartSourcesScreen(
         }
     }
 
-    if (showAddDialog) {
+    if (showEditDomainDialog) {
         AddSmartSourceDialog(
-            onDismiss = { showAddDialog = false },
-            onSave = { name, url ->
-                store.addSource(name, url).onSuccess {
-                    sources = store.loadSources()
-                    showAddDialog = false
-                }
-            }
+            initialUrl = activeDomainUrl.orEmpty(),
+            title = if (showSavedDomainsSheet) "Add Website Source" else "Update Smart Source Domain",
+            onDismiss = { showEditDomainDialog = false },
+            onSave = { name, url -> saveAndActivateDomain(name, url) }
         )
+    }
+}
+
+@Composable
+private fun SubViewTopBar(
+    title: String,
+    subtitle: String,
+    onBack: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .tvIconFocusRing()
+                .testTag("smart_sources_back")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = MaterialTheme.colorScheme.onBackground
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onRefresh != null) {
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .tvIconFocusRing()
+                    .testTag("smart_sources_refresh")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Reload page",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        trailingContent?.invoke()
     }
 }
 
 @Composable
 private fun SavedSourceRow(
     source: SmartWebSource,
+    isActive: Boolean,
     onOpen: () -> Unit,
     onDelete: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        border = BorderStroke(
+            width = if (isActive) 1.5.dp else 1.dp,
+            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -388,11 +676,14 @@ private fun SavedSourceRow(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(
+                        if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        else MaterialTheme.colorScheme.primaryContainer
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Language,
+                    imageVector = if (isActive) Icons.Filled.Check else Icons.Filled.Language,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
@@ -408,9 +699,9 @@ private fun SavedSourceRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = source.url,
+                    text = if (isActive) "Active · ${source.url}" else source.url,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -434,7 +725,7 @@ private fun SmartPageBrowserContent(
     page: ScrapedPage,
     pageNumber: Int,
     errorBanner: String?,
-    onCategoryClick: (com.example.data.network.ScrapedCategory) -> Unit,
+    onCategoryClick: (ScrapedCategory) -> Unit,
     onCardClick: (ScrapedCard) -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit
@@ -574,7 +865,7 @@ private fun SmartPageBrowserContent(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(2f / 3f)
+                                    .aspectRatio(0.70f)
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -654,20 +945,22 @@ private fun SmartPageBrowserContent(
 
 @Composable
 private fun AddSmartSourceDialog(
+    initialUrl: String = "",
+    title: String = "Update Smart Source Domain",
     onDismiss: () -> Unit,
     onSave: (name: String, url: String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
+    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     val valid = remember(url) { SmartSourceStore.normalizeUrl(url) != null }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Website Source") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Paste any http:// or https:// website URL. Pages load lazily one at a time.",
+                    text = "Paste any http:// or https:// website URL. Saves immediately and refreshes your catalog.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -681,8 +974,8 @@ private fun AddSmartSourceDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Website URL") },
-                    placeholder = { Text("https://example.com") },
+                    label = { Text("Domain URL") },
+                    placeholder = { Text("https://moviesda39.com") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("smart_source_url_input")
                 )
@@ -694,7 +987,7 @@ private fun AddSmartSourceDialog(
                 enabled = valid,
                 modifier = Modifier.tvFocusable(shape = RoundedCornerShape(10.dp)).testTag("smart_source_save_button")
             ) {
-                Text("Save")
+                Text("Save & Refresh")
             }
         },
         dismissButton = {
